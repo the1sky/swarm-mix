@@ -3,9 +3,30 @@ name: swarm-mix
 description: 跨平台多代理三级算力分流与跨模型家族强制互审规则（支持 Antigravity / Claude Code / Codex 同源安装）。每次调用多代理工具（Antigravity swarm、Claude Code Agent/Task、Codex spawn_agent）或执行跨模型代码验收前必须读取。
 ---
 
-# Swarm Mix：多端统一异构编排入口 (`swarm-mix` v2.3)
+# Swarm Mix：多端统一异构编排入口 (`swarm-mix` v2.3.2)
 
-本技能将「**3 层动态模型能力画像与自适应路由 (`model_router.py`)**」、「**L1 旗舰攻坚 / L2 均衡编码 / L3 轻量检索**」三级分流、「**跨模型家族强制互审（默认 Medium，并发/架构/安全高危升 High）**」与「**多端分模型 Token 消耗审计 (`swarm-tokens`)**」统一封装为单包多宿主规范。各宿主（Antigravity / Claude Code / Codex）**均支持 100% 独立零依赖运行**，同时在检测到本机其它厂商 CLI 时自动解锁跨厂专长调度。简单问答与单点明确小改由主会话直接完成（子代理数 = 0）；用户单次对话口头指定的模型要求始终高于本规则。
+本技能将「**3 层动态模型能力画像与自适应路由 (`model_router.py`)**」、「**单模型快审免建壳直调（`N=1` Fast-Path）**」、「**L1 旗舰攻坚 / L2 均衡编码 / L3 轻量检索**」三级分流、「**跨模型家族强制互审（默认 Medium，并发/架构/安全高危升 High）**」与「**多端分模型 Token 消耗审计 (`swarm-tokens`)**」统一封装为单包多宿主规范。各宿主（Antigravity / Claude Code / Codex）**均支持 100% 独立零依赖运行**，同时在检测到本机其它厂商 CLI 时自动解锁跨厂专长调度。简单问答与单点明确小改由主会话直接完成（子代理数 = 0）；用户单次对话口头指定的模型要求始终高于本规则。
+
+## 单模型跨家族快审快通道（`N=1` 免建壳直调，优先判定）
+
+当用户仅要求 **1 个**异构模型对**架构/设计方案**（含会话 `brain/` 临时产物）或**代码改动**做独立验证/挑刺（如「用 `gpt-6.2-astra` 验证下方案」「让 Opus 审一下提交」），且无多模块并行读写需求时，**严禁拉起完整 Swarm 看板、`swarm(models)` 或 `hydrogen` 薄壳 Worker**（直接省去 50s+ 多跳建壳与留言板中转开销），由主会话单次命令直调完成：
+
+1. **点名 GPT / Codex 模型（或 Antigravity / Claude 主会话需跨池调 GPT 快审）**：
+   - 若被审方案位于仓库外的会话 `brain/` Artifact 目录，**必传 `-f / --file <绝对路径>`**（可重复传多个文件）由桥接器预读直注 `stdin`，避免 `codex` 仓库只读沙箱漏读仓外文档：
+   ```bash
+   python3 "<本SKILL所在目录>/scripts/codex_bridge.py" --mode review --cwd "<仓库目录>" \
+     --model <如 gpt-6.2-astra> --effort <medium|high> \
+     --file "<方案.md绝对路径>" --file "<契约.json绝对路径>" \
+     "<具体审查重点：对照仓库真实代码核验架构耦合、并发锁与边界漏洞>"
+   ```
+2. **点名 Claude 模型（Codex 主会话或本机已安装 `claude` CLI）**：
+   ```bash
+   cat "<方案绝对路径>" | env -u CLAUDECODE claude -p \
+     --model opus --effort <medium|high> --fallback-model sonnet \
+     --tools Read,Grep,Glob --permission-prompts none \
+     "<具体审查重点>"
+   ```
+3. **升级为完整多代理编排的唯一条件**：① 需 **`≥ 2` 个异构模型并行盲审对质**（如 `Claude Opus` + `GPT-6.2-Astra` 同时会审）；② 需在 Antigravity 内调用本机无独立 CLI 的原生异构模型（此时仅建 1 个审查 Worker，禁起 `monitor`）；③ 存在多角色并行编码 + 验收闭环。命中上述条件时再读取下方对应宿主细则。
 
 ## 按当前宿主环境按需读取唯一对应细则（禁止全读）
 

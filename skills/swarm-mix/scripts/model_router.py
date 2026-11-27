@@ -68,6 +68,10 @@ def _agy_cache_path() -> Path:
     return _state_dir() / "agy_catalog_cache.json"
 
 
+def _discovered_registry_path() -> Path:
+    return _state_dir() / "discovered_models.json"
+
+
 def _agy_root() -> Path:
     return Path(os.environ.get("ANTIGRAVITY_DATA_DIR", str(Path.home() / ".gemini" / "antigravity")))
 
@@ -148,6 +152,91 @@ def infer_vendor_and_tier(base_id: str, priority: Optional[int] = None) -> Tuple
     return vendor, tier
 
 
+LINEAGE_TOKENS = (
+    "carbon", "argon", "hydrogen", "flash", "pro",
+    "opus", "sonnet", "haiku",
+    "astra", "sol", "terra", "luna", "mini", "nano", "zenith", "oss",
+)
+VER_NUM_RE = re.compile(r"(\d+)(?:[._-](\d+))?")
+
+
+def parse_model_lineage(base_id: str, vendor: str, tier: str) -> Tuple[str, Tuple[int, int]]:
+    """Extract `(lineage_key, (major, minor))` for zero-token generation comparison.
+
+    Examples:
+      - `gpt-6.2-astra`     -> `("openai:astra", (6, 2))`
+      - `gpt-6-astra`       -> `("openai:astra", (6, 0))`
+      - `claude-opus-5-5`   -> `("anthropic:opus", (5, 5))`
+      - `claude-sonnet-6-0` -> `("anthropic:sonnet", (6, 0))`
+      - `gemini-4.2-argon`  -> `("google:argon", (4, 2))`
+    """
+    low = base_id.lower()
+    if "/" in low:
+        return (f"custom:{low}", (0, 0))
+    line_tok = next((t for t in LINEAGE_TOKENS if re.search(rf"(?:^|[-_.]){t}(?:$|[-_.])", low)), tier)
+    cleaned = re.sub(r"\b\d+b\b", "", low)
+    m = VER_NUM_RE.search(cleaned)
+    if m:
+        maj = int(m.group(1))
+        mino = int(m.group(2)) if m.group(2) is not None else 0
+        # Avoid treating `120` in `gpt-oss-120b` or `20260514` date suffixes as major versions
+        if maj > 30:
+            ver = (0, 0)
+        else:
+            ver = (maj, mino)
+    else:
+        ver = (0, 0)
+    return (f"{vendor}:{line_tok}", ver)
+
+
+def estimate_cost_profile(vendor: str, tier: str, effort: str) -> Tuple[float, str]:
+    """Estimate relative token/quota cost units (`0.10` cheapest .. `1.10` heaviest) and `$` tier."""
+    base_cost = {"l3": 0.14, "l2": 0.36, "l1": 0.82}.get(tier, 0.45)
+    if vendor == "openai-oss":
+        base_cost = 0.12
+    eff_mult = {"low": 0.78, "medium": 1.0, "high": 1.26, "xhigh": 1.45, "max": 1.55, "ultra": 1.55}.get(effort, 1.0)
+    units = round(min(1.15, max(0.08, base_cost * eff_mult)), 3)
+    cost_tier = "$" if units <= 0.22 else ("$$" if units <= 0.52 else "$$$")
+    return units, cost_tier
+
+
+def sync_discovered_registry(base_ids_meta: List[Tuple[str, str, str]], static_models: Dict[str, Any]) -> Dict[str, Any]:
+    """Persist first-seen timestamps for auto-discovered models not listed in static `model_priors.json`."""
+    reg_path = _discovered_registry_path()
+    reg: Dict[str, Any] = {}
+    if reg_path.is_file():
+        try:
+            loaded = json.loads(reg_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                reg = loaded
+        except Exception:
+            reg = {}
+    now = time.time()
+    changed = False
+    for bid, vendor, tier in base_ids_meta:
+        if not bid or "/" in bid or bid in static_models:
+            continue
+        if bid not in reg:
+            lineage, ver = parse_model_lineage(bid, vendor, tier)
+            reg[bid] = {
+                "first_seen_ts": now,
+                "vendor": vendor,
+                "tier": tier,
+                "lineage": lineage,
+                "version": list(ver),
+            }
+            changed = True
+    if changed:
+        try:
+            reg_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = reg_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(reg, indent=2, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(reg_path)
+        except OSError:
+            pass
+    return reg
+
+
 # ---------------------------------------------------------------------------
 # Layer 1: Multi-Host Zero-Token Catalog Discovery (Isolated & Safe)
 # ---------------------------------------------------------------------------
@@ -158,7 +247,18 @@ def _find_bin(env_var: str, default_name: str) -> Optional[str]:
         if override.lower() in ("none", "off", "false", "0"):
             return None
         return override if (os.path.isfile(override) and os.access(override, os.X_OK)) else None
-    return shutil.which(default_name)
+    found = shutil.which(default_name)
+    if found or default_name != "codex":
+        return found
+    for app_bin in (
+        "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex",
+        "/Applications/Codex.app/Contents/Resources/codex",
+        "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+        "/Applications/ChatGPT.app/Contents/Resources/codex",
+    ):
+        if os.path.isfile(app_bin) and os.access(app_bin, os.X_OK):
+            return app_bin
+    return None
 
 
 def _parse_quota_pct(raw: Any, note: str = "") -> Optional[float]:
@@ -349,9 +449,17 @@ def discover_codex_pool(is_native: bool) -> Dict[str, Any]:
     entries: List[Dict[str, Any]] = []
     seen_slugs = set()
 
-    if catalog_path.is_file():
+    # Merge fresh server-synced `models_cache.json` first, then `model_catalog_json` fallback
+    catalog_candidates: List[Path] = []
+    server_cache = chome / "models_cache.json"
+    if server_cache.is_file():
+        catalog_candidates.append(server_cache)
+    if catalog_path.is_file() and catalog_path.resolve() != server_cache.resolve():
+        catalog_candidates.append(catalog_path)
+
+    for cfile in catalog_candidates:
         try:
-            cat = json.loads(catalog_path.read_text(encoding="utf-8", errors="replace"))
+            cat = json.loads(cfile.read_text(encoding="utf-8", errors="replace"))
             raw_list = cat if isinstance(cat, list) else (cat.get("models") if isinstance(cat, dict) else [])
             if isinstance(raw_list, list):
                 for item in raw_list:
@@ -368,7 +476,10 @@ def discover_codex_pool(is_native: bool) -> Dict[str, Any]:
                         for e in (item.get("supported_reasoning_levels") or [])
                         if isinstance(e, dict) and e.get("effort")
                     ] or ["low", "medium", "high"]
-                    ctx_win = item.get("context_window")
+                    raw_ctx = item.get("context_window")
+                    max_ctx = item.get("max_context_window")
+                    ctx_vals = [int(v) for v in (raw_ctx, max_ctx) if isinstance(v, int) and v > 0]
+                    ctx_win: Optional[int] = max(ctx_vals) if ctx_vals else None
                     if slug == default_model and cfg_ctx:
                         ctx_win = max(int(ctx_win or 0), cfg_ctx)
                     prio = item.get("priority") if isinstance(item.get("priority"), int) else None
@@ -437,6 +548,41 @@ def discover_claude_pool(is_native: bool) -> Dict[str, Any]:
         ("sonnet", "claude-sonnet-5-5", "medium", "Claude Sonnet (Medium)"),
         ("haiku", "claude-haiku-4-5", "medium", "Claude Haiku (Medium)"),
     ]
+    # Zero-token passive scan of `~/.claude/settings.json` & newest session tails for newly released `claude-*` models
+    chome_scan = _claude_home()
+    known_bases = {b for _, b, _, _ in specs}
+    discovered_claude: List[str] = []
+    settings_p = chome_scan / "settings.json"
+    if settings_p.is_file():
+        try:
+            st_doc = json.loads(settings_p.read_text(encoding="utf-8", errors="replace"))
+            sm = str(st_doc.get("model") or "").strip().lower()
+            sm = re.sub(r"-\d{8}$", "", sm)
+            if sm.startswith("claude-") and sm not in known_bases:
+                discovered_claude.append(sm)
+        except Exception:
+            pass
+    proj_root = chome_scan / "projects"
+    if proj_root.is_dir():
+        try:
+            recent_logs = sorted(proj_root.glob("*/*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)[:5]
+            for lp in recent_logs:
+                with lp.open("rb") as fh:
+                    fh.seek(0, os.SEEK_END)
+                    size = fh.tell()
+                    fh.seek(max(0, size - 6144), os.SEEK_SET)
+                    tail = fh.read().decode("utf-8", errors="replace")
+                for m_hit in re.findall(r'"model"\s*:\s*"(claude-[a-z0-9.-]+)"', tail):
+                    clean_id = re.sub(r"-\d{8}$", "", m_hit.lower())
+                    if clean_id not in known_bases and clean_id not in discovered_claude:
+                        discovered_claude.append(clean_id)
+        except OSError:
+            pass
+    for new_cid in discovered_claude:
+        _, c_tier = infer_vendor_and_tier(new_cid)
+        effs = ("high", "medium") if c_tier in ("l1", "l2") else ("medium",)
+        for eff in effs:
+            specs.append((new_cid, new_cid, eff, f"{new_cid} ({eff})"))
     entries = []
     for alias, base_id, eff, dname in specs:
         entries.append({
@@ -718,10 +864,53 @@ def _detect_bridged_codex_model(tp_path: Path) -> Optional[str]:
 # Layer 1 + 2 + 3 Composite Capability Scoring & Task Routing
 # ---------------------------------------------------------------------------
 
+def _extrapolate_new_generation_prior(
+    base_id: str,
+    vendor: str,
+    tier: str,
+    lineage: str,
+    ver: Tuple[int, int],
+    model_cards: Dict[str, Any],
+    vt_defaults: Dict[str, Any],
+) -> Dict[str, float]:
+    """Extrapolate 5D capability priors when a brand-new model generation appears before static catalog updates."""
+    fallback_scores = dict(vt_defaults.get(tier) or {d: 0.78 for d in DIMS})
+    if ver == (0, 0):
+        return fallback_scores
+
+    best_pred_ver = (0, 0)
+    best_pred_scores: Optional[Dict[str, float]] = None
+    for cid, cbody in model_cards.items():
+        if not isinstance(cbody, dict) or str(cbody.get("vendor")) != vendor:
+            continue
+        c_tier = str(cbody.get("tier") or "l2")
+        c_lin, c_ver = parse_model_lineage(cid, vendor, c_tier)
+        # Match exact lineage (e.g. `openai:sol`) first, or same `(vendor, tier)` for brand-new sub-brands (`gpt-7-zenith`)
+        if c_lin == lineage or (c_tier == tier and ver[0] > c_ver[0] > 0):
+            if c_ver >= best_pred_ver:
+                best_pred_ver = c_ver
+                best_pred_scores = dict(cbody.get("scores") or {})
+
+    if not best_pred_scores or ver <= best_pred_ver:
+        return fallback_scores
+
+    step = (ver[0] - best_pred_ver[0]) * 1.6 + max(0, ver[1] - best_pred_ver[1]) * 0.8
+    bump = min(0.035, 0.015 * max(1.0, step))
+    upgraded: Dict[str, float] = {}
+    for d in DIMS:
+        bval = float(best_pred_scores.get(d, fallback_scores.get(d, 0.78)))
+        if d == "throughput_efficiency":
+            upgraded[d] = round(min(0.96, bval + bump * 0.5), 3)
+        else:
+            upgraded[d] = round(min(0.99, bval + bump), 3)
+    return upgraded
+
+
 def score_candidate(
     cand: Dict[str, Any],
     priors_doc: Dict[str, Any],
     telemetry: Dict[str, Any],
+    discovered_reg: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     base_id = cand["base_id"]
     effort = cand.get("effort", "medium")
@@ -732,19 +921,25 @@ def score_candidate(
     if card:
         vendor = str(card.get("vendor") or "other")
         tier = str(card.get("tier") or "l2")
+        lineage, ver = parse_model_lineage(base_id, vendor, tier)
         ctx_window = int(cand.get("context_window") or card.get("context_window") or 200000)
         modalities = list(cand.get("modalities") or card.get("modalities") or ["text"])
         raw_scores = dict(card.get("scores") or {})
         prior_source = "card"
+        auto_discovered = False
     else:
         vendor, tier = infer_vendor_and_tier(base_id, prio)
+        lineage, ver = parse_model_lineage(base_id, vendor, tier)
         vt_defaults = (priors_doc.get("vendor_tier_defaults") or {}).get(
             vendor if vendor in ("google", "anthropic", "openai") else "other", {}
         )
-        raw_scores = dict(vt_defaults.get(tier) or {d: 0.78 for d in DIMS})
+        raw_scores = _extrapolate_new_generation_prior(
+            base_id, vendor, tier, lineage, ver, model_cards, vt_defaults
+        )
         ctx_window = int(cand.get("context_window") or (1000000 if vendor == "google" else 200000))
         modalities = list(cand.get("modalities") or ["text"])
         prior_source = f"inherited:{vendor}:{tier}"
+        auto_discovered = "/" not in base_id
 
     # Effort level adjustment
     eff_reason_delta = {"low": -0.05, "medium": 0.0, "high": 0.02, "xhigh": 0.035, "max": 0.04, "ultra": 0.04}.get(effort, 0.0)
@@ -789,6 +984,20 @@ def score_candidate(
 
     qpct = cand.get("quota_pct")
     quota_exhausted = qpct is not None and qpct <= 0.0
+    cost_units, cost_tier = estimate_cost_profile(vendor, tier, effort)
+    qual_mean = (
+        scores["architecture_refactor"] * 0.30
+        + scores["algorithm_state"] * 0.30
+        + scores["bug_hunting"] * 0.25
+        + scores["frontend_multimodal"] * 0.15
+    )
+    value_score = round(qual_mean / (0.38 + 0.62 * cost_units), 2)
+
+    reg_entry = (discovered_reg or {}).get(base_id) if isinstance(discovered_reg, dict) else None
+    is_recent_new = bool(
+        auto_discovered
+        and (not reg_entry or (time.time() - float(reg_entry.get("first_seen_ts") or 0)) < 7 * 86400)
+    )
 
     return {
         "id": cand["id"],
@@ -796,6 +1005,8 @@ def score_candidate(
         "base_id": base_id,
         "vendor": vendor,
         "tier": tier,
+        "lineage": lineage,
+        "version": list(ver),
         "effort": effort,
         "channel": cand["channel"],
         "context_window": ctx_window,
@@ -803,6 +1014,12 @@ def score_candidate(
         "quota_pct": qpct,
         "available": not quota_exhausted,
         "prior_source": prior_source,
+        "auto_discovered": auto_discovered,
+        "is_new": is_recent_new,
+        "superseded_by": None,
+        "cost_units": cost_units,
+        "cost_tier": cost_tier,
+        "value_score": value_score,
         "scores": scores,
         "empirical": {
             "author_tasks": a_tasks,
@@ -865,7 +1082,79 @@ def compute_routing_plan(
         if p_agy["available"]:
             raw_candidates.extend([m for m in p_agy["models"] if "gemini-4" in m["base_id"]])
 
-    scored_all = [score_candidate(c, priors_doc, telemetry) for c in raw_candidates]
+    # Persist & flag newly discovered models outside static `model_priors.json`
+    static_cards = priors_doc.get("models") or {}
+    cand_meta = []
+    for c in raw_candidates:
+        b = c["base_id"]
+        if b in static_cards:
+            v, t = str(static_cards[b].get("vendor") or "other"), str(static_cards[b].get("tier") or "l2")
+        else:
+            v, t = infer_vendor_and_tier(b, c.get("priority"))
+        cand_meta.append((b, v, t))
+    discovered_reg = sync_discovered_registry(cand_meta, static_cards)
+
+    scored_all = [score_candidate(c, priors_doc, telemetry, discovered_reg) for c in raw_candidates]
+
+    # Generation supersession + cold-start Bayesian warm inheritance:
+    # 1. Newer versions in the same `(channel, lineage)` mark older versions `superseded_by`
+    #    and inherit 60% of positive empirical shift while cold-starting (`<3` samples).
+    # 2. Older major families (e.g. `gpt-5.6-*` when `gpt-6.*` is available) are also marked superseded.
+    lineage_latest: Dict[Tuple[str, str], Tuple[Tuple[int, int], str, Dict[str, Any]]] = {}
+    vendor_tier_max_major: Dict[Tuple[str, str, str], Tuple[int, str]] = {}
+    for m in scored_all:
+        if not m["available"]:
+            continue
+        ver_t = tuple(m["version"])
+        if ver_t == (0, 0):
+            continue
+        lkey = (m["channel"], m["lineage"])
+        prev = lineage_latest.get(lkey)
+        if not prev or ver_t > prev[0]:
+            lineage_latest[lkey] = (ver_t, m["base_id"], m)
+        vt_key = (m["channel"], m["vendor"], m["tier"])
+        prev_maj = vendor_tier_max_major.get(vt_key)
+        if not prev_maj or ver_t[0] > prev_maj[0]:
+            vendor_tier_max_major[vt_key] = (ver_t[0], m["base_id"])
+
+    # Warm-start transfer from battle-tested predecessor -> cold-start successor
+    best_pos_shift_by_lineage: Dict[Tuple[str, str], Tuple[float, float]] = {}
+    for m in scored_all:
+        lkey = (m["channel"], m["lineage"])
+        emp = m["empirical"]
+        cur_a, cur_v = best_pos_shift_by_lineage.get(lkey, (0.0, 0.0))
+        best_pos_shift_by_lineage[lkey] = (
+            max(cur_a, float(emp.get("author_shift") or 0.0)),
+            max(cur_v, float(emp.get("verify_shift") or 0.0)),
+        )
+
+    for m in scored_all:
+        ver_t = tuple(m["version"])
+        if ver_t == (0, 0):
+            continue
+        lkey = (m["channel"], m["lineage"])
+        latest = lineage_latest.get(lkey)
+        if latest and ver_t < latest[0]:
+            m["superseded_by"] = latest[1]
+        else:
+            vt_key = (m["channel"], m["vendor"], m["tier"])
+            maj_info = vendor_tier_max_major.get(vt_key)
+            if maj_info and ver_t[0] < maj_info[0]:
+                m["superseded_by"] = maj_info[1]
+            elif latest and m["base_id"] == latest[1]:
+                # Warm-start cold successor from predecessor's positive empirical delta
+                emp = m["empirical"]
+                inh_a, inh_v = best_pos_shift_by_lineage.get(lkey, (0.0, 0.0))
+                if emp["verifier_reviews"] < 3 and inh_v > 0.0:
+                    warm_v = round(inh_v * 0.6, 4)
+                    m["scores"]["bug_hunting"] = round(min(1.0, m["scores"]["bug_hunting"] + warm_v), 3)
+                    emp["inherited_verify_shift"] = warm_v
+                if emp["author_tasks"] < 3 and inh_a > 0.0:
+                    warm_a = round(inh_a * 0.6, 4)
+                    for d in ("architecture_refactor", "algorithm_state", "frontend_multimodal"):
+                        m["scores"][d] = round(min(1.0, m["scores"][d] + warm_a), 3)
+                    emp["inherited_author_shift"] = warm_a
+
     eligible = [
         m for m in scored_all
         if m["available"] and m["context_window"] >= int(min_context or 0)
@@ -888,17 +1177,31 @@ def compute_routing_plan(
     recommendations: Dict[str, Any] = {}
     task_profiles = priors_doc.get("task_profiles") or {}
 
+    # Cost-effectiveness weights ("Better Effect & Lower Cost First"):
+    # L3/L2 tasks weight cost savings heavily; L1/Verify tasks prioritize peak quality while breaking near-ties by cost.
+    cost_weights = {
+        "scout_daemon": 0.16,
+        "backend_refactor": 0.11,
+        "frontend_ui": 0.05,
+        "cross_verify": 0.04,
+        "architecture": 0.02,
+        "algorithm_state": 0.02,
+    }
+
     for task_key, tprof in task_profiles.items():
         weights = tprof.get("weights") or {}
         pref_eff = tprof.get("preferred_effort", "medium")
         target_tier = tprof.get("tier", "l2")
         need_hetero = bool(tprof.get("require_heterogeneous_family"))
+        cost_w = float(cost_weights.get(task_key, 0.05))
 
         ranked: List[Tuple[float, Dict[str, Any], str]] = []
         for m in eligible:
             # Tier suitability guards
             if task_key == "scout_daemon" and m["tier"] == "l1":
                 tier_pen = -0.35
+            elif task_key == "scout_daemon" and m["tier"] == "l2":
+                tier_pen = -0.06
             elif task_key == "backend_refactor" and m["tier"] == "l1":
                 tier_pen = -0.05
             elif target_tier in ("l1", "verify") and m["tier"] == "l3":
@@ -906,11 +1209,16 @@ def compute_routing_plan(
             else:
                 tier_pen = 0.0
 
+            # Demote older superseded generations so newly detected versions automatically take over
+            legacy_pen = -0.12 if m.get("superseded_by") else 0.0
+
             # Unverified custom LAN/local endpoints (e.g. `host/model`) should not outrank primary flagships automatically
             is_custom_ep = "/" in str(m["base_id"])
             local_ep_pen = -0.18 if is_custom_ep else 0.0
 
             cap_score = sum(float(weights.get(d, 0.0)) * float(m["scores"].get(d, 0.0)) for d in DIMS)
+            cost_bonus = cost_w * max(0.0, 1.0 - float(m.get("cost_units") or 0.5))
+
             if m["channel"] == "native":
                 native_bonus = 0.05 if task_key in ("architecture", "frontend_ui", "backend_refactor") else 0.02
             elif m["channel"] == "claude-cli":
@@ -936,12 +1244,18 @@ def compute_routing_plan(
                 else:
                     note_parts.append(f"cross-family vs {norm_author_vendor}")
 
+            if m.get("is_new"):
+                note_parts.append("new-model")
+            if cost_w >= 0.05 and m.get("cost_tier") in ("$", "$$"):
+                note_parts.append(f"value({m['cost_tier']})")
             if qpct is not None and qpct < 0.15:
                 note_parts.append(f"low-quota({int(qpct * 100)}%)")
             if m["channel"] != "native":
                 note_parts.append(f"via {m['channel']}")
 
-            raw_total = cap_score + native_bonus + effort_bonus + tier_pen + local_ep_pen + quota_pen + hetero_pen
+            raw_total = (
+                cap_score + cost_bonus + native_bonus + effort_bonus + tier_pen + legacy_pen + local_ep_pen + quota_pen + hetero_pen
+            )
             ranked.append((raw_total, m, ", ".join(note_parts) if note_parts else "native optimal"))
 
         ranked.sort(key=lambda x: x[0], reverse=True)
@@ -951,9 +1265,17 @@ def compute_routing_plan(
                 (
                     item[1]["id"]
                     for item in ranked[1:]
-                    if item[1]["base_id"] != best_m["base_id"] or item[1]["channel"] != best_m["channel"]
+                    if not item[1].get("superseded_by")
+                    and (item[1]["base_id"] != best_m["base_id"] or item[1]["channel"] != best_m["channel"])
                 ),
-                None,
+                next(
+                    (
+                        item[1]["id"]
+                        for item in ranked[1:]
+                        if item[1]["base_id"] != best_m["base_id"] or item[1]["channel"] != best_m["channel"]
+                    ),
+                    None,
+                ),
             )
             recommendations[task_key] = {
                 "task": task_key,
@@ -961,24 +1283,37 @@ def compute_routing_plan(
                 "recommended_model": best_m["id"],
                 "vendor": best_m["vendor"],
                 "channel": best_m["channel"],
+                "cost_tier": best_m.get("cost_tier", "$$"),
+                "value_score": best_m.get("value_score", 1.0),
                 "match_score": round(min(1.0, max(0.0, best_score)), 3),
                 "fallback_model": alt,
                 "rationale": reason,
             }
 
-    # Deduplicate model leaderboard by `id` for UI & CLI inspection
+    # Deduplicate model leaderboard by `id`, putting current-generation high-value models ahead of superseded legacy ones
     seen_ids = set()
     unique_models = []
-    for m in sorted(scored_all, key=lambda x: (x["available"], x["scores"]["architecture_refactor"] + x["scores"]["bug_hunting"]), reverse=True):
+    for m in sorted(
+        scored_all,
+        key=lambda x: (
+            x["available"],
+            not bool(x.get("superseded_by")),
+            x["scores"]["architecture_refactor"] + x["scores"]["bug_hunting"] + 0.18 * (1.0 - float(x.get("cost_units") or 0.5)),
+        ),
+        reverse=True,
+    ):
         if m["id"] in seen_ids:
             continue
         seen_ids.add(m["id"])
         unique_models.append(m)
 
+    new_models = sorted({m["base_id"] for m in unique_models if m.get("is_new") and not m.get("superseded_by")})
+
     return {
         "host": resolved_host,
         "author_family_assumed": norm_author_vendor,
         "pools": pools,
+        "new_models_detected": new_models,
         "recommendations": recommendations,
         "models": unique_models,
     }

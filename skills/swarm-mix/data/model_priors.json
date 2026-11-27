@@ -173,6 +173,45 @@
         "throughput_efficiency": 0.95
       }
     },
+    "gpt-6.2-astra": {
+      "vendor": "openai",
+      "tier": "l1",
+      "context_window": 1000000,
+      "modalities": ["text", "image"],
+      "scores": {
+        "architecture_refactor": 0.96,
+        "algorithm_state": 0.98,
+        "frontend_multimodal": 0.91,
+        "bug_hunting": 0.97,
+        "throughput_efficiency": 0.58
+      }
+    },
+    "gpt-6.2-sol": {
+      "vendor": "openai",
+      "tier": "l2",
+      "context_window": 1000000,
+      "modalities": ["text", "image"],
+      "scores": {
+        "architecture_refactor": 0.92,
+        "algorithm_state": 0.94,
+        "frontend_multimodal": 0.89,
+        "bug_hunting": 0.93,
+        "throughput_efficiency": 0.84
+      }
+    },
+    "gpt-6.1-terra": {
+      "vendor": "openai",
+      "tier": "l2",
+      "context_window": 400000,
+      "modalities": ["text", "image"],
+      "scores": {
+        "architecture_refactor": 0.91,
+        "algorithm_state": 0.93,
+        "frontend_multimodal": 0.88,
+        "bug_hunting": 0.92,
+        "throughput_efficiency": 0.80
+      }
+    },
     "gpt-6-astra": {
       "vendor": "openai",
       "tier": "l1",

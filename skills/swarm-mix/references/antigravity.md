@@ -38,9 +38,10 @@ python3 "<本SKILL所在目录>/scripts/model_router.py" --host agy --agy-models
     - 混合多家族 Author 时 → 优先绑定与多数 Author 异构的旗舰模型（或本机已就绪的 Codex GPT 第三家族实现三方交叉验收）。
   - **高危场景按需升 `High`**：仅当任务涉及**并发/异步竞态与状态机、跨模块核心架构契约变更、安全鉴权与边界审计**（或常规修复两轮仍未定位深层根因）时，升至 `claude-opus-5-5-high` / `gemini-4-carbon-high` / `--effort high`（支持运行中在 `waiting` 状态下热升档）。
 - **GPT / Codex 薄壳桥接节点（仅当 `model_router.py` 显示 `codex` 池可用或 `codex_bridge.py --probe` 返回 `available: true` 时启用）**
-  - **适用场景**：`model_router.py` 将高密算法（`algorithm_state`）、低水位 `<15%` 下的 `architecture` / `frontend_ui` / `backend_refactor`（如 `gpt-6.1-sol`）或 `cross_verify`（如 `gpt-6-astra`）路由至 `codex-bridge`，或用户点名使用 GPT / Codex。
-  - **执行方式**：成员绑定 L3 `gemini-4-hydrogen-medium`（或 `low`）作为看板收发薄壳，在 `brief` 中写明通过 `run_command` 调用（**显式传入路由表推荐的 `--model <slug>`**）：
-    - 只读审查：`python3 "<本SKILL所在目录>/scripts/codex_bridge.py" --mode review --cwd "<工作目录>" --model <slug> --effort <medium|high> "<审查重点>"`
+  - **单模型快审豁免（`N=1` 直调）**：若用户仅要求单次调用 GPT/Codex 验证方案或审查改动（无并行多代理协作），**严禁创建薄壳 Worker**，直接按 `SKILL.md` 快通道在主会话执行 `codex_bridge.py`（仓外 `brain/` 产物必带 `--file <绝对路径>`）。
+  - **多代理混编适用场景**：在并行 Swarm 中，`model_router.py` 将高密算法（`algorithm_state`）、低水位 `<15%` 下的 `architecture` / `frontend_ui` / `backend_refactor`（如 `gpt-6.1-sol`）或双盲会审 `cross_verify`（如 `gpt-6.2-astra` / `gpt-6-astra`）路由至 `codex-bridge`。
+  - **执行方式**：成员绑定 L3 `gemini-4-hydrogen-medium`（或 `low`）作为看板收发薄壳，在 `brief` 中写明通过 `run_command` 调用（**显式传入路由表推荐的 `--model <slug>`；审阅仓外文档时追加 `--file <绝对路径>`**）：
+    - 只读审查：`python3 "<本SKILL所在目录>/scripts/codex_bridge.py" --mode review --cwd "<工作目录>" --model <slug> --effort <medium|high> [--file "<仓外方案绝对路径>"] "<审查重点>"`
     - 编码修改：`python3 "<本SKILL所在目录>/scripts/codex_bridge.py" --mode exec --sandbox workspace-write --cwd "<工作目录>" --model <slug> --effort <medium|high> "<编码任务>"`
   - **同池降档与无损兜底**：若旗舰型号超时或限流，`codex_bridge.py` 会自动在同一 Codex 池内降档重试高吞吐 `gpt-6.1-sol (medium)`；仅当同池重试仍输出 `[CODEX_BRIDGE_UNAVAILABLE]` 时，薄壳节点不得自行冒充 GPT 结论，须发帖告知主控拆分任务范围或在该成员 `waiting` 时热切换至 `Fallback` 模型。
 - **L3 只读检索、文档同步与按需守护（Lightweight & On-Demand Daemons）**

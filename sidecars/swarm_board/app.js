@@ -307,6 +307,20 @@
     });
   }
 
+  const capRefreshBtn = $('cap-refresh-btn');
+  if (capRefreshBtn) {
+    capRefreshBtn.addEventListener('click', async () => {
+      capRefreshBtn.disabled = true;
+      capRefreshBtn.textContent = 'Scanning…';
+      try {
+        await refreshCapabilities(true);
+      } finally {
+        capRefreshBtn.disabled = false;
+        capRefreshBtn.textContent = '↻ Detect';
+      }
+    });
+  }
+
   // Delegate member chat open & board #seq jump clicks
   document.addEventListener('click', (e) => {
     const chatBtn = e.target.closest('[data-open-conv]');
@@ -578,8 +592,22 @@
 
   function renderCapabilities(cap) {
     if (!cap || !cap.ok) return;
-    const models = cap.models || [];
-    $('badge-models').textContent = String(models.length);
+    const allModels = cap.models || [];
+    const activeModels = allModels.filter((m) => !m.superseded_by);
+    const legacyModels = allModels.filter((m) => Boolean(m.superseded_by));
+    $('badge-models').textContent = String(activeModels.length || allModels.length);
+
+    const bannerEl = $('new-models-banner');
+    if (bannerEl) {
+      const newly = cap.new_models_detected || [];
+      if (newly.length > 0) {
+        bannerEl.hidden = false;
+        bannerEl.innerHTML = `<span class="new-badge">AUTO · NEW</span><span>Auto-detected new generation model${newly.length > 1 ? 's' : ''}: <strong>${esc(newly.join(', '))}</strong> — priors extrapolated & routing updated.</span>`;
+      } else {
+        bannerEl.hidden = true;
+        bannerEl.innerHTML = '';
+      }
+    }
 
     const poolsEl = $('cap-pools');
     const pools = cap.pools || {};
@@ -595,6 +623,7 @@
     rgrid.innerHTML = recs
       .map((r) => {
         const isBridge = r.channel !== 'native';
+        const cTier = r.cost_tier || '$$';
         return `<article class="route-card">
           <div class="route-head">
             <span class="route-task">${esc(r.label || r.task)}</span>
@@ -603,6 +632,7 @@
           <div class="route-model">${esc(r.recommended_model)}</div>
           <div class="route-meta">
             <span class="chan-badge" data-bridge="${isBridge}">${esc(r.channel)}</span>
+            <span class="cost-badge" data-cost="${esc(cTier)}" title="Relative cost tier (${esc(cTier)})">${esc(cTier)}</span>
             <span>${esc(r.rationale)}</span>
             ${r.fallback_model ? `<span>· alt: ${esc(r.fallback_model)}</span>` : ''}
           </div>
@@ -618,55 +648,83 @@
       ['Bug', 'bug_hunting'],
       ['Speed', 'throughput_efficiency'],
     ];
-    mlist.innerHTML = models
-      .map((m) => {
-        const t = m.tier || 'l2';
-        const isBridge = m.channel !== 'native';
-        const qBadge =
-          m.quota_pct !== null && m.quota_pct !== undefined
-            ? `<span class="chan-badge">${Math.round(Number(m.quota_pct) * 100)}% quota</span>`
-            : '';
-        const emp = m.empirical || {};
-        const hasEmp = (emp.author_tasks || 0) > 0 || (emp.verifier_reviews || 0) > 0;
-        const shiftVal = (emp.author_shift || 0) + (emp.verify_shift || 0);
-        const shiftStr =
-          shiftVal !== 0 ? `<span class="emp-shift">Bayesian Δ ${shiftVal > 0 ? '+' : ''}${shiftVal.toFixed(3)}</span>` : '';
-        return `<article class="member-card" role="listitem" data-tier="${esc(t)}">
-          <div class="member-top">
-            <span class="tier-dot" data-tier="${esc(t)}"></span>
-            <strong class="member-name">${esc(m.id)}</strong>
-            <span class="tier-chip" data-tier="${esc(t)}">${esc(String(m.vendor || '').toUpperCase())} · ${esc(tierLabel(t))}</span>
-            <span class="chan-badge" data-bridge="${isBridge}">${esc(m.channel)}</span>
-            ${qBadge}
-            <span class="spacer"></span>
-            <span class="member-model">${esc(fmtCtx(m.context_window))}</span>
-          </div>
-          <div class="dim-grid">
-            ${dimDefs
-              .map(([lbl, key]) => {
-                const v = Number(m.scores?.[key] || 0);
-                const pct = Math.max(4, Math.min(100, Math.round(v * 100)));
-                return `<div class="dim-cell">
-                  <div class="dim-top"><span>${lbl}</span><strong>${pct}</strong></div>
-                  <div class="dim-track"><div class="dim-fill" style="width:${pct}%"></div></div>
-                </div>`;
-              })
-              .join('')}
-          </div>
-          ${
-            hasEmp
-              ? `<div class="emp-row">
-                  <span>L3 Empirical:</span>
-                  <span>Author pass ${emp.author_first_pass || 0}/${emp.author_tasks || 0}</span>
-                  <span>·</span>
-                  <span>Verify catches ${emp.verifier_bug_catches || 0}/${emp.verifier_reviews || 0}</span>
-                  ${shiftStr}
-                </div>`
-              : ''
-          }
-        </article>`;
-      })
-      .join('');
+
+    const renderModelCard = (m) => {
+      const t = m.tier || 'l2';
+      const isBridge = m.channel !== 'native';
+      const cTier = m.cost_tier || '$$';
+      const qBadge =
+        m.quota_pct !== null && m.quota_pct !== undefined
+          ? `<span class="chan-badge">${Math.round(Number(m.quota_pct) * 100)}% quota</span>`
+          : '';
+      const newBadge = m.is_new ? `<span class="new-badge">AUTO · NEW</span>` : '';
+      const supBadge = m.superseded_by
+        ? `<span class="superseded-badge" title="Superseded by ${esc(m.superseded_by)}">→ ${esc(m.superseded_by)}</span>`
+        : '';
+      const emp = m.empirical || {};
+      const hasEmp =
+        (emp.author_tasks || 0) > 0 ||
+        (emp.verifier_reviews || 0) > 0 ||
+        (emp.inherited_verify_shift || 0) > 0 ||
+        (emp.inherited_author_shift || 0) > 0;
+      const shiftVal =
+        (emp.author_shift || 0) +
+        (emp.verify_shift || 0) +
+        (emp.inherited_author_shift || 0) +
+        (emp.inherited_verify_shift || 0);
+      const isWarm = !emp.author_tasks && !emp.verifier_reviews && shiftVal !== 0;
+      const shiftStr =
+        shiftVal !== 0
+          ? `<span class="emp-shift">${isWarm ? 'Warm-start Δ ' : 'Bayesian Δ '}${shiftVal > 0 ? '+' : ''}${shiftVal.toFixed(3)}</span>`
+          : '';
+      return `<article class="member-card${m.superseded_by ? ' is-superseded' : ''}" role="listitem" data-tier="${esc(t)}">
+        <div class="member-top">
+          <span class="tier-dot" data-tier="${esc(t)}"></span>
+          <strong class="member-name">${esc(m.id)}</strong>
+          <span class="tier-chip" data-tier="${esc(t)}">${esc(String(m.vendor || '').toUpperCase())} · ${esc(tierLabel(t))}</span>
+          <span class="cost-badge" data-cost="${esc(cTier)}" title="Value index ${Number(m.value_score || 0).toFixed(2)}">${esc(cTier)}</span>
+          <span class="chan-badge" data-bridge="${isBridge}">${esc(m.channel)}</span>
+          ${newBadge}
+          ${supBadge}
+          ${qBadge}
+          <span class="spacer"></span>
+          <span class="member-model">${esc(fmtCtx(m.context_window))}</span>
+        </div>
+        <div class="dim-grid">
+          ${dimDefs
+            .map(([lbl, key]) => {
+              const v = Number(m.scores?.[key] || 0);
+              const pct = Math.max(4, Math.min(100, Math.round(v * 100)));
+              return `<div class="dim-cell">
+                <div class="dim-top"><span>${lbl}</span><strong>${pct}</strong></div>
+                <div class="dim-track"><div class="dim-fill" style="width:${pct}%"></div></div>
+              </div>`;
+            })
+            .join('')}
+        </div>
+        ${
+          hasEmp
+            ? `<div class="emp-row">
+                <span>L3 Empirical:</span>
+                <span>Author pass ${emp.author_first_pass || 0}/${emp.author_tasks || 0}</span>
+                <span>·</span>
+                <span>Verify catches ${emp.verifier_bug_catches || 0}/${emp.verifier_reviews || 0}</span>
+                ${shiftStr}
+              </div>`
+            : ''
+        }
+      </article>`;
+    };
+
+    const activeHtml = activeModels.map(renderModelCard).join('');
+    const legacyHtml =
+      legacyModels.length > 0
+        ? `<details class="legacy-models-details">
+            <summary class="legacy-models-summary">Superseded older generations (${legacyModels.length} demoted in routing)</summary>
+            <div class="members-list legacy-models-list">${legacyModels.map(renderModelCard).join('')}</div>
+          </details>`
+        : '';
+    mlist.innerHTML = activeHtml + legacyHtml;
   }
 
   async function refreshCapabilities(force = false) {

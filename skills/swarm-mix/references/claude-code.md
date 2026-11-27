@@ -20,7 +20,8 @@ python3 "<本SKILL所在目录>/scripts/model_router.py" --host claude -m
 | **L3 轻量检索** | `swarm-mix:fast-scout`（或 `fast-scout`） | `Claude Haiku (Medium)` | 代码/日志高频只读检索、符号定位、获明确授权时的文档与注释同步 |
 
 ## 2. 跨家族互审分级与兜底
-- **默认日常审查（`Medium`）**：派发 `cross-verifier` 时默认采用 `model_reasoning_effort="medium"`，兼顾跨底座找茬召回率与多轮修复收敛速度。
+- **单模型快审免子代理直调（`N=1`）**：若用户仅要求用单个 GPT/Codex 模型验证一份设计方案或当前改动，主会话直接运行 `codex_bridge.py --mode review --model <slug> [--file <仓外文档路径>]`，无需再套一层 `Haiku` 子代理壳。
+- **默认日常审查（`Medium`）**：多代理流中派发 `cross-verifier` 时默认采用 `model_reasoning_effort="medium"`，兼顾跨底座找茬召回率与多轮修复收敛速度。
 - **高危场景升 `High`**：任务涉及**并发/异步竞态与状态机、跨模块核心架构契约变更、安全鉴权与边界审计**（或常规修复两轮仍未定位根因）时，在任务卡首行注明 `[高危: high]`。
 - **跨池故障兜底**：
   - Codex 主模型限流 → `cross-verifier` 自动降级尝试 `gpt-6-luna (medium)`；

@@ -129,12 +129,91 @@ class TestModelRouterStandaloneAndAdaptive(unittest.TestCase):
             zenith_cards = [m for m in plan["models"] if m["base_id"] == "gpt-7-zenith"]
             self.assertTrue(len(zenith_cards) >= 1)
             self.assertEqual(zenith_cards[0]["prior_source"], "inherited:openai:l1")
+            self.assertTrue(zenith_cards[0]["auto_discovered"])
+            self.assertIn("gpt-7-zenith", plan["new_models_detected"])
             self.assertEqual(zenith_cards[0]["context_window"], 1000000)
 
             recs = plan["recommendations"]
             self.assertEqual(recs["architecture"]["recommended_model"], "gpt-7-zenith (high)")
             self.assertEqual(recs["scout_daemon"]["recommended_model"], "gpt-6-luna (medium)")
             self.assertNotIn("lan-box", recs["cross_verify"]["recommended_model"])
+
+    def test_auto_detect_new_generation_supersedes_old_bayesian_leader_and_prioritizes_cost_value(self) -> None:
+        fake_codex = _write_exec(
+            self.root / "fake_codex",
+            "#!/bin/sh\nif [ \"$1\" = \"login\" ]; then echo 'Logged in using ChatGPT'; exit 0; fi\nexit 0\n",
+        )
+        # Simulate live server `models_cache.json` releasing brand-new `gpt-6.4-astra` & `gpt-6.4-sol`
+        (self.codex_dir / "models_cache.json").write_text(
+            json.dumps(
+                {
+                    "models": [
+                        {
+                            "slug": "gpt-6.4-sol",
+                            "priority": 1,
+                            "context_window": 272000,
+                            "max_context_window": 1000000,
+                            "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}],
+                        },
+                        {
+                            "slug": "gpt-6.4-astra",
+                            "priority": 2,
+                            "context_window": 272000,
+                            "max_context_window": 1000000,
+                            "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}],
+                        },
+                        {
+                            "slug": "gpt-6-astra",
+                            "priority": 6,
+                            "context_window": 272000,
+                            "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}],
+                        },
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        with patch.dict(os.environ, self._base_env(SWARM_MIX_CODEX_BIN=str(fake_codex)), clear=False):
+            # Give legacy `gpt-6-astra` 14/14 historical bug catches (reproducing the exact cold-start lag scenario!)
+            for _ in range(14):
+                mr.record_explicit_outcome(verifier_model="gpt-6-astra (high)", caught_bug=True)
+
+            # Also simulate Gemini low quota (<15%) so UI task tests cost-value between Opus ($$$) and Sonnet ($$)
+            agy_low_gemini = json.dumps(
+                {
+                    "models": [
+                        "gemini-4-carbon-medium",
+                        "gemini-4-hydrogen-medium",
+                        "claude-opus-5-5-high",
+                        "claude-opus-5-5-medium",
+                        "claude-sonnet-5-5-medium",
+                    ],
+                    "quotas": {
+                        "gemini-4-carbon-medium": {"quota_remaining": "8%"},
+                        "gemini-4-hydrogen-medium": {"quota_remaining": "8%"},
+                        "claude-opus-5-5-high": {"quota_remaining": "90%"},
+                        "claude-opus-5-5-medium": {"quota_remaining": "90%"},
+                        "claude-sonnet-5-5-medium": {"quota_remaining": "90%"},
+                    },
+                }
+            )
+            plan = mr.compute_routing_plan(host="agy", agy_models_json=agy_low_gemini)
+            self.assertIn("gpt-6.4-astra", plan["new_models_detected"])
+            self.assertIn("gpt-6.4-sol", plan["new_models_detected"])
+
+            old_astra = next(m for m in plan["models"] if m["base_id"] == "gpt-6-astra")
+            new_astra = next(m for m in plan["models"] if m["base_id"] == "gpt-6.4-astra")
+            self.assertEqual(old_astra["superseded_by"], "gpt-6.4-astra")
+            self.assertEqual(new_astra["context_window"], 1000000)
+            self.assertGreater(new_astra["empirical"].get("inherited_verify_shift", 0), 0.0)
+
+            recs = plan["recommendations"]
+            # Cross-verify must promote newly detected `gpt-6.4-astra (medium)` to #1 and demote legacy `gpt-6-astra`
+            self.assertEqual(recs["cross_verify"]["recommended_model"], "gpt-6.4-astra (medium)")
+            self.assertNotIn("gpt-6-astra", str(recs["cross_verify"]))
+            # Cost-value rule: when Gemini is low-quota, balanced L2 `claude-sonnet-5-5-medium` ($$) beats 2.3x pricier `opus` ($$$) on frontend_ui!
+            self.assertEqual(recs["frontend_ui"]["recommended_model"], "claude-sonnet-5-5-medium")
+            self.assertEqual(recs["frontend_ui"]["cost_tier"], "$$")
 
     def test_multi_vendor_low_quota_shifts_cross_verify_to_codex_bridge(self) -> None:
         fake_codex = _write_exec(

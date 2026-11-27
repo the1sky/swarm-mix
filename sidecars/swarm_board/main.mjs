@@ -1143,27 +1143,62 @@ for (const [route, [fname, ctype]] of Object.entries(STATIC_FILES)) {
   );
 }
 
-let capabilitiesCache = { host: '', at: 0, payload: null };
+let capabilitiesCache = { host: '', at: 0, fp: '', payload: null };
+
+function getCatalogFingerprint() {
+  const home = homedir();
+  const codexHome = process.env.CODEX_HOME?.trim() || join(home, '.codex');
+  const claudeHome = process.env.CLAUDE_CONFIG_DIR?.trim() || join(home, '.claude');
+  const xdg = process.env.XDG_CACHE_HOME?.trim() || join(home, '.cache');
+  const stateDir = process.env.SWARM_MIX_STATE_DIR?.trim() || join(xdg, 'swarm-mix');
+  const watched = [
+    join(codexHome, 'models_cache.json'),
+    join(codexHome, 'native-router-models.json'),
+    join(codexHome, 'config.toml'),
+    join(claudeHome, 'settings.json'),
+    join(stateDir, 'agy_catalog_cache.json'),
+    join(PLUGIN_ROOT, 'skills', 'swarm-mix', 'data', 'model_priors.json'),
+  ];
+  return watched
+    .map((p) => {
+      try {
+        const st = statSync(p);
+        return `${Math.trunc(st.mtimeMs)}:${st.size}`;
+      } catch {
+        return '0';
+      }
+    })
+    .join('|');
+}
 
 app.api('/api/capabilities', (data = {}) => {
   const reqHost = ['agy', 'claude', 'codex'].includes(String(data.host || '')) ? String(data.host) : 'agy';
   const force = data.refresh === '1';
   const now = Date.now();
-  if (!force && capabilitiesCache.payload && capabilitiesCache.host === reqHost && now - capabilitiesCache.at < 15000) {
+  const fp = getCatalogFingerprint();
+  if (
+    !force &&
+    capabilitiesCache.payload &&
+    capabilitiesCache.host === reqHost &&
+    capabilitiesCache.fp === fp &&
+    now - capabilitiesCache.at < 15000
+  ) {
     return capabilitiesCache.payload;
   }
   if (!existsSync(MODEL_ROUTER_PY)) {
     return { ok: false, host: reqHost, pools: {}, recommendations: {}, models: [] };
   }
   try {
-    const raw = execFileSync('python3', [MODEL_ROUTER_PY, '--host', reqHost], {
+    const args = [MODEL_ROUTER_PY, '--host', reqHost];
+    if (force) args.push('--refresh-agy');
+    const raw = execFileSync('python3', args, {
       encoding: 'utf-8',
-      timeout: 4500,
+      timeout: 5500,
       maxBuffer: 2 * 1024 * 1024,
     });
     const parsed = JSON.parse(raw);
     const payload = { ok: true, ...parsed };
-    capabilitiesCache = { host: reqHost, at: now, payload };
+    capabilitiesCache = { host: reqHost, at: now, fp: getCatalogFingerprint(), payload };
     return payload;
   } catch {
     return { ok: false, host: reqHost, pools: {}, recommendations: {}, models: [] };
