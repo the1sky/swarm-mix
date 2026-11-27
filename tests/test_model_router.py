@@ -61,7 +61,8 @@ class TestModelRouterStandaloneAndAdaptive(unittest.TestCase):
             self.assertTrue(all(r["channel"] == "native" for r in recs.values()))
             self.assertEqual(recs["architecture"]["recommended_model"], "claude-opus-5-5-high")
             self.assertEqual(recs["frontend_ui"]["recommended_model"], "gemini-4-carbon-medium")
-            self.assertEqual(recs["backend_refactor"]["recommended_model"], "claude-sonnet-5-5-medium")
+            # Claude is strictly conserved for L1 & Cross-Verify; L2 backend_refactor routes to Gemini Argon!
+            self.assertEqual(recs["backend_refactor"]["recommended_model"], "gemini-4-argon-medium")
             self.assertEqual(recs["cross_verify"]["recommended_model"], "claude-opus-5-5-medium")
             self.assertEqual(recs["scout_daemon"]["recommended_model"], "gemini-4-hydrogen-medium")
 
@@ -211,9 +212,12 @@ class TestModelRouterStandaloneAndAdaptive(unittest.TestCase):
             # Cross-verify must promote newly detected `gpt-6.4-astra (medium)` to #1 and demote legacy `gpt-6-astra`
             self.assertEqual(recs["cross_verify"]["recommended_model"], "gpt-6.4-astra (medium)")
             self.assertNotIn("gpt-6-astra", str(recs["cross_verify"]))
-            # Cost-value rule: when Gemini is low-quota, balanced L2 `claude-sonnet-5-5-medium` ($$) beats 2.3x pricier `opus` ($$$) on frontend_ui!
-            self.assertEqual(recs["frontend_ui"]["recommended_model"], "claude-sonnet-5-5-medium")
+            # Claude quota conservation + Cost-value rule: even when Gemini is low-quota (<15%),
+            # L2/UI tasks route to non-Claude `gpt-6.4-sol (medium)` ($$) rather than burning Claude quota!
+            self.assertEqual(recs["frontend_ui"]["recommended_model"], "gpt-6.4-sol (medium)")
             self.assertEqual(recs["frontend_ui"]["cost_tier"], "$$")
+            self.assertEqual(recs["backend_refactor"]["recommended_model"], "gpt-6.4-sol (medium)")
+            self.assertNotIn("claude", recs["scout_daemon"]["recommended_model"])
 
     def test_multi_vendor_low_quota_shifts_cross_verify_to_codex_bridge(self) -> None:
         fake_codex = _write_exec(
@@ -346,9 +350,11 @@ class TestModelRouterStandaloneAndAdaptive(unittest.TestCase):
         )
         with patch.dict(os.environ, self._base_env(SWARM_MIX_CLAUDE_BIN=str(fake_claude)), clear=False):
             plan = mr.compute_routing_plan(host="agy", agy_models_json=agy_low_both)
-            # Native Claude at 1% (<15%) unlocks external claude-cli pool even without Codex
-            self.assertEqual(plan["recommendations"]["frontend_ui"]["channel"], "claude-cli")
+            # Native Claude at 1% (<15%) unlocks external claude-cli pool for L1 & cross_verify,
+            # while non-L1 (`frontend_ui`) conserves Claude quota by staying on non-Claude `gemini-4-argon-medium`!
+            self.assertEqual(plan["recommendations"]["architecture"]["channel"], "claude-cli")
             self.assertEqual(plan["recommendations"]["cross_verify"]["channel"], "claude-cli")
+            self.assertEqual(plan["recommendations"]["frontend_ui"]["recommended_model"], "gemini-4-argon-medium")
 
         # Verify codex_bridge timeout fallback onto fast L2 `gpt-6.1-sol` instead of returning UNAVAILABLE
         (self.codex_dir / "models_cache.json").write_text(

@@ -1187,6 +1187,10 @@ def compute_routing_plan(
         "architecture": 0.02,
         "algorithm_state": 0.02,
     }
+    has_non_anthropic_alt = any(
+        x["vendor"] != "anthropic" and "/" not in str(x["base_id"]) for x in eligible
+    )
+    non_l1_tasks = {"backend_refactor", "frontend_ui", "scout_daemon"}
 
     for task_key, tprof in task_profiles.items():
         weights = tprof.get("weights") or {}
@@ -1194,6 +1198,7 @@ def compute_routing_plan(
         target_tier = tprof.get("tier", "l2")
         need_hetero = bool(tprof.get("require_heterogeneous_family"))
         cost_w = float(cost_weights.get(task_key, 0.05))
+        protect_claude = has_non_anthropic_alt and (task_key in non_l1_tasks)
 
         ranked: List[Tuple[float, Dict[str, Any], str]] = []
         for m in eligible:
@@ -1208,6 +1213,10 @@ def compute_routing_plan(
                 tier_pen = -0.25
             else:
                 tier_pen = 0.0
+
+            # Claude quota conservation: reserve Anthropic models strictly for L1 & cross_verify
+            # whenever non-Anthropic models (Gemini / OpenAI Codex) are available.
+            claude_guard_pen = -0.34 if (protect_claude and m["vendor"] == "anthropic") else 0.0
 
             # Demote older superseded generations so newly detected versions automatically take over
             legacy_pen = -0.12 if m.get("superseded_by") else 0.0
@@ -1244,6 +1253,8 @@ def compute_routing_plan(
                 else:
                     note_parts.append(f"cross-family vs {norm_author_vendor}")
 
+            if protect_claude and m["vendor"] == "anthropic":
+                note_parts.append("claude-l1-only-fallback")
             if m.get("is_new"):
                 note_parts.append("new-model")
             if cost_w >= 0.05 and m.get("cost_tier") in ("$", "$$"):
@@ -1254,7 +1265,16 @@ def compute_routing_plan(
                 note_parts.append(f"via {m['channel']}")
 
             raw_total = (
-                cap_score + cost_bonus + native_bonus + effort_bonus + tier_pen + legacy_pen + local_ep_pen + quota_pen + hetero_pen
+                cap_score
+                + cost_bonus
+                + native_bonus
+                + effort_bonus
+                + tier_pen
+                + claude_guard_pen
+                + legacy_pen
+                + local_ep_pen
+                + quota_pen
+                + hetero_pen
             )
             ranked.append((raw_total, m, ", ".join(note_parts) if note_parts else "native optimal"))
 
@@ -1266,15 +1286,24 @@ def compute_routing_plan(
                     item[1]["id"]
                     for item in ranked[1:]
                     if not item[1].get("superseded_by")
+                    and not (protect_claude and item[1]["vendor"] == "anthropic")
                     and (item[1]["base_id"] != best_m["base_id"] or item[1]["channel"] != best_m["channel"])
                 ),
                 next(
                     (
                         item[1]["id"]
                         for item in ranked[1:]
-                        if item[1]["base_id"] != best_m["base_id"] or item[1]["channel"] != best_m["channel"]
+                        if not item[1].get("superseded_by")
+                        and (item[1]["base_id"] != best_m["base_id"] or item[1]["channel"] != best_m["channel"])
                     ),
-                    None,
+                    next(
+                        (
+                            item[1]["id"]
+                            for item in ranked[1:]
+                            if item[1]["base_id"] != best_m["base_id"] or item[1]["channel"] != best_m["channel"]
+                        ),
+                        None,
+                    ),
                 ),
             )
             recommendations[task_key] = {
