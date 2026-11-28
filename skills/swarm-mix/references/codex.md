@@ -2,13 +2,24 @@
 
 在 Codex 中需要并行拆分子任务或对重要代码改动做独立验收时，按以下三级分流与跨家族互审协议执行（调用 `spawn_agent` 时关闭父会话全文继承 `fork_context=false` / `fork_turns="none"`，传入自包含任务卡）：
 
-## 0. 动态目录发现与能力路由预检（支持纯 Codex 独立运行）
-拆分多代理任务前，可执行一次零依赖能力探测（自动解析 `~/.codex/config.toml` 与本地模型目录如 `gpt-6-astra/sol/luna` 的真实上下文窗口与优先级）：
+## 在 Codex 桌面打开 Models 面板
+
+用户要求打开 Models 时，从已安装 Swarm Mix 插件根目录运行 `python3 -B platforms/codex/models/serve.py --thread <当前 Codex 会话 UUID>`。若无法确定 UUID，省略 `--thread`，服务会展示最近有子代理记录的会话。插件缓存目录按当前已安装版本定位。独立技能目录可使用本地 Marketplace 源码 `~/.local/share/swarm-mix` 作为插件根目录。
+
+保持该进程运行，用 `open_in_codex` 以 `target.type: "browser"`、`placement: "right"` 打开脚本首行打印的回环 URL。服务只监听本机，离开面板 15 分钟后退出。面板复用 `model_router.py` 的建议，Codex 目录以桌面二进制的 `model/list` 为准，运行结果来自所选会话的本机执行记录。打开面板不会派单。
+
+## 0. 派单前读取 Models 路由预检
+
+Codex 原生 L2/L3 派单前，从当前插件根目录执行与 Models 面板共用的预检，一批任务可一次传入多个 `--task`：
 ```bash
-python3 "<本SKILL所在目录>/scripts/model_router.py" --host codex -m
+python3 -B platforms/codex/models/models_data.py --task backend_refactor --task scout_daemon
 ```
-- **纯 Codex 独立环境**：本机未安装 `claude` 或 `agy` CLI 时静默跳过外部通道（退出码 `0`），自动在 Codex 本地可用目录模型（L1 旗舰 / L2 均衡 / L3 轻量）间完成原生分流与同系独立上下文复核。
-- **多厂共存专长分流**：检测到本机 `claude`（或 `agy`）可用时，`cross_verify` 自动路由至异构家族审查；验收闭环后可选执行 `model_router.py record` 驱动 L3 贝叶斯权重校准。
+
+`backend_refactor` 用于 L2 常规模块，`frontend_ui` 用于 L2 前端，`scout_daemon` 用于 L3 只读检索，`monitor` 用于 L3 后台巡检。用户明确点名模型或档位时，优先按用户要求选择可用载体。
+
+预检按路由主选、备选、任务角色配置的顺序选择模型，并以本机角色 TOML 固定的档位为准。L2 使用 `medium`，L3 使用 `low`。通用 `scout_daemon` 推荐可能标为 `medium`，例如 Luna；预检仍按该推荐匹配 Luna 模型，由 `fast-scout` 或 `monitor` 落到 `low`。实时目录可用时同时校验模型和档位。
+
+预检退出码为 `0` 时，把返回的 `agent_type` 用于 `spawn_agent`。命名角色会应用自身的 `model` 和 `effort`，用结果中的两项核对预期运行值。预检无角色时先说明阻塞。目录未知时保留告警，实际模型与档位以执行记录为准。
 
 ## 1. 角色三级算力分流
 

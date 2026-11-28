@@ -874,6 +874,9 @@ def _parse_codex_rollout(path: Path) -> Optional[Dict[str, Any]]:
     role = "main"
     cwd = ""
     model = "-"
+    model_id = ""
+    effort = ""
+    run_state = "started"
     turns = 0
     last_totals: Dict[str, Any] = {}
 
@@ -905,9 +908,18 @@ def _parse_codex_rollout(path: Path) -> Optional[Dict[str, Any]]:
                 elif t == "turn_context":
                     turns += 1
                     m = p.get("model")
-                    eff = p.get("effort")
+                    eff = p.get("effort") or p.get("reasoning_effort")
                     if m:
+                        model_id = str(m)
+                        effort = str(eff or "")
                         model = f"{m} ({eff})" if eff else str(m)
+                elif t == "event_msg" and p.get("type") in ("task_started", "task_complete", "turn_aborted", "error"):
+                    run_state = {
+                        "task_started": "started",
+                        "task_complete": "completed",
+                        "turn_aborted": "aborted",
+                        "error": "error",
+                    }[p["type"]]
                 elif t == "event_msg" and p.get("type") == "token_count":
                     info = p.get("info")
                     if isinstance(info, dict) and isinstance(info.get("total_token_usage"), dict):
@@ -930,6 +942,9 @@ def _parse_codex_rollout(path: Path) -> Optional[Dict[str, Any]]:
         "role": role,
         "cwd": cwd,
         "model": model,
+        "model_id": model_id,
+        "effort": effort,
+        "run_state": run_state,
         "turns": turns,
         "uncached_in": uncached_in,
         "cached_in": cached_in,

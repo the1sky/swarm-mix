@@ -1,6 +1,6 @@
 ---
 name: swarm-mix
-description: 跨平台多代理三级算力分流与跨模型家族强制互审规则（支持 Antigravity / Claude Code / Codex 同源安装）。每次调用多代理工具（Antigravity swarm、Claude Code Agent/Task、Codex spawn_agent）或执行跨模型代码验收前必须读取。
+description: 跨平台多代理三级算力分流与跨模型家族互审，支持在 Codex 桌面打开 Swarm Mix Models 面板。每次调用多代理工具或执行跨模型代码验收前必须读取。
 ---
 
 # Swarm Mix：多端统一异构编排入口 (`swarm-mix` v2.3.3)
@@ -38,6 +38,8 @@ description: 跨平台多代理三级算力分流与跨模型家族强制互审�
    → 读取同目录下的 [references/claude-code.md](references/claude-code.md)
 3. **Codex 环境**（当前工具列表含 `spawn_agent` / `start_delegated_task` 或处于 OpenAI Codex 会话）：
    → 读取同目录下的 [references/codex.md](references/codex.md)
+
+用户要求打开 Codex 的 Swarm Mix Models 面板时，执行 Codex 细则中的桌面面板入口。
 
 ## 动态能力探测与自适应路由 (`model_router.py` / `swarm-router`)
 

@@ -1,6 +1,6 @@
 {
   "name": "swarm-mix",
-  "version": "2.3.3",
+  "version": "2.3.3+codex.2",
   "description": "多代理三级算力分流、跨模型家族强制互审与分模型 Token 账单审计插件（Codex / Claude Code / Antigravity 统一包）。",
   "author": {
     "name": "the1sky",
@@ -29,6 +29,7 @@
       "Write"
     ],
     "defaultPrompt": [
+      "打开 Swarm Mix 的 Models 面板，查看本会话的模型推荐、目录和实派记录。",
       "使用 $swarm-mix 并行拆分当前改动，并在完成后做跨家族代码审查。",
       "使用 $swarm-mix 派轻量检索代理定位问题根因，修复后执行跨家族验收。"
     ],

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Swarm Mix · Models</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main class="layout">
+    <header class="top">
+      <div>
+        <p class="brand"><span class="signal" aria-hidden="true"></span> Swarm Mix <span class="brand-divider">/</span> Codex</p>
+        <h1>Models</h1>
+      </div>
+      <button type="button" id="refresh">刷新数据</button>
+    </header>
+    <nav aria-label="跳转到面板区块">
+      <a href="#routes">路由建议</a><a href="#runs">实单记录</a><a href="#catalog">模型目录</a>
+    </nav>
+    <p class="notice" id="notice" role="status">正在读取 Swarm Mix 路由、Codex 目录和本机实单记录…</p>
+
+    <section id="routes" aria-labelledby="routes-heading">
+      <header class="section-header"><h2 id="routes-heading">路由建议</h2><span class="section-meta" id="route-summary"></span></header>
+      <div id="route-list" class="routes"></div>
+    </section>
+
+    <section id="runs" aria-labelledby="runs-heading">
+      <header class="section-header"><h2 id="runs-heading">实际派单</h2><span class="section-meta" id="run-summary"></span></header>
+      <div id="run-list" class="runs"></div>
+    </section>
+
+    <section id="catalog" aria-labelledby="catalog-heading">
+      <header class="section-header"><h2 id="catalog-heading">Codex 模型目录</h2><span class="section-meta" id="catalog-summary"></span></header>
+      <div class="catalog-controls">
+        <label class="search-label" for="model-search">筛选模型</label>
+        <input id="model-search" type="search" placeholder="输入模型 ID 或名称" autocomplete="off">
+      </div>
+      <div id="catalog-list" class="catalog"></div>
+    </section>
+    <footer><span>记录来自本机 Codex 会话</span><time id="checked-at"></time></footer>
+  </main>
+</body>
+</html>
