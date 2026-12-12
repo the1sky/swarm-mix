@@ -11,14 +11,15 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from dispatch import TASK_ROLES, read_profiles, select_dispatches
+from dispatch import read_profiles, select_dispatches
 
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS = ROOT / "skills" / "swarm-mix" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
-from model_router import compute_routing_plan
+from model_router import compute_routing_plan, add_pressure_flags, pressures, reserve_trial, agent_name
 from swarm_tokens import _parse_codex_rollout
+import journal
 
 
 DESKTOP_CLI = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
@@ -35,7 +36,10 @@ def read_catalog():
     if not cli:
         raise OSError("Codex CLI unavailable")
 
-    with subprocess.Popen([cli, "app-server", "--stdio"], stdin=subprocess.PIPE,
+    args = [cli]
+    if os.environ.get("SWARM_MIX_SESSION_CATALOG"):
+        args.extend(["-c", "model_catalog_json=" + json.dumps(os.environ["SWARM_MIX_SESSION_CATALOG"])])
+    with subprocess.Popen([*args, "app-server", "--stdio"], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
         try:
             return query_catalog(process)
@@ -118,7 +122,7 @@ def read_run_header(path):
     source = payload.get("source")
     spawn = source.get("subagent") if isinstance(source, dict) else None
     relation = spawn.get("thread_spawn") if isinstance(spawn, dict) else None
-    return session_id, relation.get("parent_thread_id") if isinstance(relation, dict) else None
+    return session_id, payload.get("parent_thread_id") or (relation.get("parent_thread_id") if isinstance(relation, dict) else None)
 
 
 def read_runs(session_root, thread_id=None):
@@ -152,11 +156,13 @@ def read_runs(session_root, thread_id=None):
     return {"thread": thread_id[:8] if thread_id else None, "runs": runs}
 
 
-def get_model_view(codex_home):
+def get_model_view(codex_home, *, author_family=None, min_context=0, refresh=False, context=None,
+                   dispatch_id=None, tasks=(), trial_budget=None, session_id=None, retry_of=None, **constraints):
     warnings = []
     plan_available = True
     try:
-        plan = compute_routing_plan(host="codex")
+        plan = compute_routing_plan(host="codex", author_family=author_family,
+                                    min_context=min_context, refresh_agy=refresh, context=context)
     except Exception as error:
         print(f"Models routing read failed: {type(error).__name__}", file=sys.stderr)
         warnings.append("Swarm Mix 路由暂不可用。")
@@ -170,7 +176,27 @@ def get_model_view(codex_home):
         catalog = []
         catalog_available = False
     profiles = read_profiles(codex_home / "agents", ROOT / "platforms" / "codex" / "agents")
-    dispatches = select_dispatches(plan, catalog if catalog_available else None, profiles)
+    def choose(task, options):
+        if (context or {}).get("risk") != "low" or task not in tasks or retry_of:
+            return 0, {"reason": "no_trial"}
+        return reserve_trial(task, options, dispatch_id, plan.get("exploration", {}), limit=trial_budget)
+    captured = {}
+    dispatches = select_dispatches(plan, catalog if catalog_available else None, profiles,
+                                   choose=choose if dispatch_id else None, capture=captured, **constraints)
+    traces = {}
+    for task, result in dispatches.items():
+        if task not in plan.get("task_profiles", {}) and task != "monitor":
+            continue
+        traces[task] = journal.snapshot(plan, task, result, captured[task], context=context, min_context=min_context,
+                    catalog=catalog if catalog_available else None, effort=result.get("effort"),
+                    family=constraints.get("family"), model=constraints.get("model"),
+                    text_only=constraints.get("text_only"), exclude=constraints.get("exclude", ()), retry_of=retry_of)
+        if dispatch_id and task in tasks and result.get("model"):
+            traces[task] = journal.persist(dispatch_id, session_id, traces[task])
+            result["dispatch_id"] = dispatch_id
+            result["task_name"] = agent_name(dispatch_id)
+    text_routes = select_dispatches(plan, catalog if catalog_available else None, profiles,
+                                     **{**constraints, "text_only": True})
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "recommendations": plan["recommendations"],
@@ -179,12 +205,15 @@ def get_model_view(codex_home):
         "catalog": catalog,
         "catalog_available": catalog_available,
         "dispatches": dispatches,
+        "previews": traces,
+        "text_dispatches": text_routes,
         "warnings": warnings,
     }
 
 
 def get_snapshot(session_root, thread_id=None):
     view = get_model_view(session_root.parent)
+    view["history"] = journal.history()
     try:
         view["execution"] = read_runs(session_root, thread_id)
     except OSError:
@@ -195,10 +224,29 @@ def get_snapshot(session_root, thread_id=None):
 
 def main():
     parser = argparse.ArgumentParser(description="Resolve native Codex dispatch from the Models routing plan.")
-    parser.add_argument("--task", choices=TASK_ROLES, action="append", required=True)
+    parser.add_argument("--task", action="append", required=True)
+    parser.add_argument("--family", help="Restrict to a vendor, e.g. google or anthropic")
+    parser.add_argument("--model", help="Require an exact model ID")
+    parser.add_argument("--effort", help="Explicit requested effort")
+    parser.add_argument("--exclude", action="append", default=[], help="Exclude a failed model ID")
+    parser.add_argument("--author-family")
+    parser.add_argument("--retry-of", help="Failed run ID for a separate retry")
+    parser.add_argument("--min-context", type=int, default=0)
+    parser.add_argument("--refresh", action="store_true")
+    add_pressure_flags(parser, dispatch=True)
+    parser.add_argument("--text-only", action="store_true", help="Allow text-only agents with no Codex tools")
     args = parser.parse_args()
+    if args.dispatch_id and len(args.task) != 1:
+        parser.error("A committed dispatch requires exactly one task")
     codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-    view = get_model_view(codex_home)
+    view = get_model_view(codex_home, family=args.family, model=args.model, exclude=args.exclude,
+                          author_family=args.author_family, min_context=args.min_context,
+                          refresh=args.refresh, text_only=args.text_only, requested_effort=args.effort,
+                          context=pressures(args, parser), dispatch_id=args.dispatch_id,
+                          tasks=args.task, trial_budget=args.trial_budget, session_id=args.session_id, retry_of=args.retry_of)
+    for task in args.task:
+        if task not in view["dispatches"]:
+            parser.error("No routing profile available for " + task)
     selected = {task: view["dispatches"][task] for task in args.task}
     print(json.dumps({"dispatches": selected, "warnings": view["warnings"]}, ensure_ascii=False, indent=2))
     return 0 if view["plan_available"] and all(result.get("agent_type") for result in selected.values()) else 2

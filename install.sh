@@ -110,6 +110,10 @@ chmod +x \
   "$SRC_DIR/skills/swarm-mix/scripts/codex_bridge.py" \
   "$SRC_DIR/skills/swarm-mix/scripts/model_router.py"
 mkdir -p "$HOME/.local/bin"
+if [ -f "$SRC_DIR/platforms/codex/models/mixed.py" ] && [ -d "$HOME/.codex" ]; then
+  chmod +x "$SRC_DIR/platforms/codex/models/mixed.py"
+  ln -sf "$SRC_DIR/platforms/codex/models/mixed.py" "$HOME/.local/bin/swarm-codex"
+fi
 if [ "$MODE" = "link" ]; then
   ln -sf "$SRC_DIR/skills/swarm-mix/scripts/swarm_tokens.py" "$HOME/.local/bin/swarm-tokens"
   ln -sf "$SRC_DIR/skills/swarm-mix/scripts/model_router.py" "$HOME/.local/bin/swarm-router"

@@ -61,8 +61,7 @@ class TestModelRouterStandaloneAndAdaptive(unittest.TestCase):
             self.assertTrue(all(r["channel"] == "native" for r in recs.values()))
             self.assertEqual(recs["architecture"]["recommended_model"], "claude-opus-5-5-high")
             self.assertEqual(recs["frontend_ui"]["recommended_model"], "gemini-4-carbon-medium")
-            # Claude is strictly conserved for L1 & Cross-Verify; L2 backend_refactor routes to Gemini Argon!
-            self.assertEqual(recs["backend_refactor"]["recommended_model"], "gemini-4-argon-medium")
+            self.assertEqual(recs["backend_refactor"]["recommended_model"], "claude-sonnet-5-5-medium")
             self.assertEqual(recs["cross_verify"]["recommended_model"], "claude-opus-5-5-medium")
             self.assertEqual(recs["scout_daemon"]["recommended_model"], "gemini-4-hydrogen-medium")
 
@@ -136,8 +135,8 @@ class TestModelRouterStandaloneAndAdaptive(unittest.TestCase):
 
             recs = plan["recommendations"]
             self.assertEqual(recs["architecture"]["recommended_model"], "gpt-7-zenith (high)")
-            self.assertEqual(recs["scout_daemon"]["recommended_model"], "gpt-6-luna (medium)")
-            self.assertNotIn("lan-box", recs["cross_verify"]["recommended_model"])
+            self.assertEqual(recs["scout_daemon"]["recommended_model"], "gpt-6-luna (low)")
+            self.assertNotIn("cross_verify", recs)  # no known independent family
 
     def test_auto_detect_new_generation_supersedes_old_bayesian_leader_and_prioritizes_cost_value(self) -> None:
         fake_codex = _write_exec(
@@ -175,9 +174,9 @@ class TestModelRouterStandaloneAndAdaptive(unittest.TestCase):
             encoding="utf-8",
         )
         with patch.dict(os.environ, self._base_env(SWARM_MIX_CODEX_BIN=str(fake_codex)), clear=False):
-            # Give legacy `gpt-6-astra` 14/14 historical bug catches (reproducing the exact cold-start lag scenario!)
-            for _ in range(14):
-                mr.record_explicit_outcome(verifier_model="gpt-6-astra (high)", caught_bug=True)
+            for i in range(14):
+                mr.record_run(str(i), "cross_verify", "gpt-6-astra", "high", "codex-bridge", "success")
+                mr.confirm_run(str(i), "artifact-" + str(i), "confirmed_defect")
 
             # Also simulate Gemini low quota (<15%) so UI task tests cost-value between Opus ($$$) and Sonnet ($$)
             agy_low_gemini = json.dumps(
@@ -206,14 +205,14 @@ class TestModelRouterStandaloneAndAdaptive(unittest.TestCase):
             new_astra = next(m for m in plan["models"] if m["base_id"] == "gpt-6.4-astra")
             self.assertEqual(old_astra["superseded_by"], "gpt-6.4-astra")
             self.assertEqual(new_astra["context_window"], 1000000)
-            self.assertGreater(new_astra["empirical"].get("inherited_verify_shift", 0), 0.0)
+            self.assertTrue(all(not item["samples"] for item in plan["rankings"]["cross_verify"]
+                                if "gpt-6.4-astra" in item["id"]))
 
             recs = plan["recommendations"]
             # Cross-verify must promote newly detected `gpt-6.4-astra (medium)` to #1 and demote legacy `gpt-6-astra`
             self.assertEqual(recs["cross_verify"]["recommended_model"], "gpt-6.4-astra (medium)")
             self.assertNotIn("gpt-6-astra", str(recs["cross_verify"]))
-            # Claude quota conservation + Cost-value rule: even when Gemini is low-quota (<15%),
-            # L2/UI tasks route to non-Claude `gpt-6.4-sol (medium)` ($$) rather than burning Claude quota!
+            # New-generation score is independent of the old model's confirmed reviews.
             self.assertEqual(recs["frontend_ui"]["recommended_model"], "gpt-6.4-sol (medium)")
             self.assertEqual(recs["frontend_ui"]["cost_tier"], "$$")
             self.assertEqual(recs["backend_refactor"]["recommended_model"], "gpt-6.4-sol (medium)")
@@ -303,32 +302,58 @@ class TestModelRouterStandaloneAndAdaptive(unittest.TestCase):
         )
 
         with patch.dict(os.environ, self._base_env(), clear=False):
-            s1 = mr.sync_agy_swarm_outcomes(force=True)
-            s2 = mr.sync_agy_swarm_outcomes(force=True)
-            self.assertEqual(s1["models"]["gemini-4-argon"]["author_tasks"], 1)
-            self.assertEqual(s1["models"]["gemini-4-argon"]["author_first_pass"], 0)
-            self.assertEqual(s1["models"]["claude-opus-5-5"]["verifier_reviews"], 1)
-            self.assertEqual(s1["models"]["claude-opus-5-5"]["verifier_bug_catches"], 1)
-            # Idempotent on second sync
-            self.assertEqual(s2["models"]["gemini-4-argon"]["author_tasks"], 1)
-
-            # Record 10 explicit outcomes to trigger Bayesian adaptation (n >= 3) & test +-0.15 drift clamp
-            for _ in range(10):
-                mr.record_explicit_outcome(
-                    author_model="gemini-4-argon-high",
-                    first_pass=False,
-                    verifier_model="claude-opus-5-5-medium",
-                    caught_bug=True,
-                )
-
+            legacy = self.state_dir / "telemetry.json"
+            legacy.write_text('{"models":{"gemini-4-argon":{"author_tasks":44,"author_first_pass":0}}}')
             plan = mr.compute_routing_plan(host="agy")
-            argon = next(m for m in plan["models"] if m["base_id"] == "gemini-4-argon")
-            opus = next(m for m in plan["models"] if m["base_id"] == "claude-opus-5-5")
-            self.assertLess(argon["empirical"]["author_shift"], 0.0)
-            self.assertGreaterEqual(argon["empirical"]["author_shift"], -0.15)
-            self.assertGreater(opus["empirical"]["verify_shift"], 0.0)
-            self.assertLessEqual(opus["empirical"]["verify_shift"], 0.15)
+            self.assertTrue(all(item["samples"] == 0 for item in plan["rankings"]["backend_refactor"]))
+            self.assertIn("44", legacy.read_text())
+            self.assertEqual(mr.load_evidence(), {})
+            for worker in ("a", "b"):
+                self.assertTrue(mr.record_run(worker, "backend_refactor", worker, "medium", "native:agy", "success"))
+                self.assertFalse(mr.record_run(worker, "backend_refactor", worker, "medium", "native:agy", "success"))
+            self.assertTrue(mr.confirm_run("a", "patch-a", "reworked"))
+            self.assertFalse(mr.confirm_run("a", "patch-a", "reworked"))
+            self.assertIsNone(mr.load_evidence()[("backend_refactor", "b", "medium", "native:agy")][0]["verdict"])
+            with self.assertRaises(ValueError):
+                mr.confirm_run("b", "patch-a", "confirmed_defect")
+            mr.record_run("bad", "backend_refactor", "b", "medium", "native:agy", "timeout")
+            with self.assertRaises(ValueError):
+                mr.confirm_run("bad", "patch-b", "reworked")
 
+    def test_task_scoped_ranking_and_timeout_recovery(self):
+        with patch.dict(os.environ, self._base_env(), clear=False):
+            pool = json.dumps({"models": ["gemini-4-argon-medium", "claude-sonnet-5-5-medium"]})
+            def rows(task):
+                return mr.compute_routing_plan(host="agy", agy_models_json=pool)["rankings"][task]
+            first, second = rows("backend_refactor")
+            self.assertEqual(first["samples"], 0)
+            for i in range(20):
+                for row, result in ((first, "reworked"), (second, "first_pass")):
+                    mid = row["id"]
+                    rid = mid + str(i)
+                    mr.record_run(rid, "backend_refactor", mid, "medium", "native:agy", "success")
+                    mr.confirm_run(rid, rid, result)
+            self.assertEqual(rows("backend_refactor")[0]["id"], second["id"])
+            self.assertTrue(all(x["samples"] == 0 for x in rows("frontend_ui")))
+            mr.record_run("timeout", "backend_refactor", second["id"], "medium", "native:agy", "timeout")
+            self.assertEqual(rows("backend_refactor")[0]["id"], first["id"])
+            with patch.object(mr.time, "time", return_value=mr.time.time() + 301):
+                self.assertEqual(rows("backend_refactor")[0]["id"], second["id"])
+
+    def test_vendor_and_channel_are_not_score_bonuses(self):
+        with patch.dict(os.environ, self._base_env(), clear=False):
+            pool = json.dumps({"models": ["gemini-4-argon-medium", "claude-sonnet-5-5-medium"]})
+            original = mr.score_candidate
+            def equal_cards(*args):
+                m = original(*args)
+                m.update(scores={key: .8 for key in mr.DIMS}, tier="l2", cost_units=.4,
+                         channel="native" if m["vendor"] == "google" else "claude-cli")
+                return m
+            with patch.object(mr, "score_candidate", side_effect=equal_cards):
+                plan = mr.compute_routing_plan(host="agy", agy_models_json=pool)
+                a, b = plan["rankings"]["backend_refactor"]
+                self.assertEqual(a["score"], b["score"])
+                self.assertEqual(a["components"], b["components"])
     def test_low_native_claude_unlocks_external_claude_cli_and_codex_timeout_falls_back_to_fast_l2(self) -> None:
         import sys as _sys
 
@@ -337,7 +362,7 @@ class TestModelRouterStandaloneAndAdaptive(unittest.TestCase):
             _sys.path.insert(0, str(scripts_dir))
         import codex_bridge as cb
 
-        fake_claude = _write_exec(self.root / "fake_claude", "#!/bin/sh\nexit 0\n")
+        fake_claude = _write_exec(self.root / "fake_claude", "#!/bin/sh\necho '{\"loggedIn\":true}'\n")
         (self.claude_dir / ".credentials.json").write_text("{}", encoding="utf-8")
         agy_low_both = json.dumps(
             {
@@ -350,11 +375,10 @@ class TestModelRouterStandaloneAndAdaptive(unittest.TestCase):
         )
         with patch.dict(os.environ, self._base_env(SWARM_MIX_CLAUDE_BIN=str(fake_claude)), clear=False):
             plan = mr.compute_routing_plan(host="agy", agy_models_json=agy_low_both)
-            # Native Claude at 1% (<15%) unlocks external claude-cli pool for L1 & cross_verify,
-            # while non-L1 (`frontend_ui`) conserves Claude quota by staying on non-Claude `gemini-4-argon-medium`!
+            # A low-quota native pool can yield to an eligible external route.
             self.assertEqual(plan["recommendations"]["architecture"]["channel"], "claude-cli")
             self.assertEqual(plan["recommendations"]["cross_verify"]["channel"], "claude-cli")
-            self.assertEqual(plan["recommendations"]["frontend_ui"]["recommended_model"], "gemini-4-argon-medium")
+            self.assertEqual(plan["recommendations"]["frontend_ui"]["recommended_model"], "sonnet (medium)")
 
         # Verify codex_bridge timeout fallback onto fast L2 `gpt-6.1-sol` instead of returning UNAVAILABLE
         (self.codex_dir / "models_cache.json").write_text(

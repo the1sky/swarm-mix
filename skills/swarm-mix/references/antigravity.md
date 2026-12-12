@@ -3,12 +3,12 @@
 本规则代表用户的全局常驻显式授权，**覆盖内置 `swarm` 技能中“未获要求时全员继承主模型”以及“只要存在 `swarm_monitor` 技能就默认创建 `monitor`”的两项默认行为**。
 
 ## 1. 启动前配额预检、3 层能力路由与跨桶兜底
-首次调用 `swarm(action="add")` 前，先调用一次 `swarm(action="models")`，再将其返回的 JSON 传给零依赖路由引擎获取实时分流表（单次 `<150ms` 完成本机多厂商目录探测、5 维画像打分与历史看板战绩贝叶斯校准）：
+首次调用 `swarm(action="add")` 前，先取 `swarm(action="models")`，再用返回的 JSON 计算模型排序。
 ```bash
 python3 "<本SKILL所在目录>/scripts/model_router.py" --host agy --agy-models-json '<swarm_models返回的JSON>' -m
 ```
 - **独立运行零依赖保障**：未安装或未登录 Codex / Claude CLI 时，`model_router.py` 始终以退出码 `0` 静默输出纯 Antigravity 原生双池（Gemini 桶 + Claude/GPT-OSS 桶）最优方案，严禁报错或阻塞流程。
-- **按能力画像与 Claude 配额保护专长派单**：**Claude 额度严格仅限 `L1` 核心架构攻坚（`claude-opus-5-5-high`）与跨家族互审（`cross_verify`）使用；`L2` 与 `L3` 严禁默认占用 Claude 模型！** 在配额充足（`≥15%`）时，前端/多模态默认 `gemini-4-carbon-medium`、常规后端重构与单测默认 `gemini-4-argon-medium`（或 `codex-bridge` 的 `gpt-6.2-sol`）、高密算法状态机走 `codex-bridge` 调度 `gpt-6.2-astra`、只读检索守护走 `gemini-4-hydrogen-medium`（或 `gpt-6-luna`），仅在非 Claude 模型池全部归零不可用时才允许回退 Claude。
+- **按任务动态选择**。在满足任务权限、档位和跨家族验收约束的候选中，按能力、额度和已确认的同类执行记录排序。不因厂商名称预留或排除任何模型。
 - **账号模型池自适应**：严禁向 `swarm(action="add")` 传入 `models` 返回列表之外的 ID；新发布未知型号由 `model_router.py` 按厂商与梯队先验自动继承能力分。
 - **AI Credits 兜底**：若 `quota_note` 显示已由 AI Credits 接管计费，原定模型视作满额可继续正常使用。
 - **同宿主同桶共享认知（防伪节流）**：Antigravity 原生池按厂商桶共享配额——所有 `Gemini` 型号共用同一配额桶，所有 `Claude` 与 `GPT-OSS` 型号共用同一配额桶；同桶内换型号只能降低单轮消耗速率、**不能换到新配额池**。唯有通过桥接切入本机独立订阅的 **Codex CLI**（`codex-bridge`）或 **Claude CLI**（`claude-cli`），才是真正零消耗宿主低水位桶的跨池分流（薄壳仅消耗极微量 `hydrogen` 收发看板）。

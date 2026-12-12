@@ -72,13 +72,13 @@ npx skills add https://github.com/the1sky/swarm-mix --skill swarm-mix -g
 | 层级 | Google Antigravity (`swarm`) | Claude Code (`Agent`) | OpenAI Codex (`spawn_agent` + CLI) |
 | :--- | :--- | :--- | :--- |
 | **L1 核心攻坚** | 继承主会话模型 *(轻量主会话升 `Carbon High`)* | 主会话模型 / `Opus (High)` | 主会话默认主模型（`High`） |
-| **L2 常规编码** | `Gemini 4 Argon (Medium)` / `Codex GPT-6.2-Sol` *(Claude 额度仅保留给 L1 与互审)* | `std-author` → `Sonnet (Medium)` | `std-author`（`Medium`） |
+| **L2 常规编码** | 按任务与可用模型动态排序 | `std-author` → `Sonnet (Medium)` | 匹配的编码角色或动态指定 worker 模型（medium） |
 | **跨家族互审** | Gemini ↔ `Opus 5.5` / `Carbon` *(支持可选本机 `Codex` GPT 桥接)* | `cross-verifier` → `codex exec review` *(`Medium` / `High`)* | `claude -p --model opus` *(`medium` / `high`，回退 `sonnet`)* |
 | **L3 轻量与按需守护** | `Gemini 4 Hydrogen (Medium)` *(`monitor` 默认关闭，仅超长任务按需开启)* | `fast-scout` → `Haiku (Medium)` | `fast-scout`（`Low`） |
 
 ## Token 消耗审计（`Swarm Mix` 侧边栏面板 & `swarm-tokens`）
 
-- **3 层动态能力路由（`swarm-router`）**：零 Token 探测本机硬目录与实时配额（L1）+ 五维基准能力卡与未知新模型自动继承（L2）+ 历史看板通过率贝叶斯自校准（L3）；单装任意一端 100% 独立零依赖运行，多厂共存时自动按专长跨厂调度。
+- **动态路由**结合模型目录、能力先验和按任务归集的执行记录。只有与具体执行、产物关联的确认结论才影响质量分。参见 [Codex 混合会话与归因说明](skills/swarm-mix/references/codex.md)。
 - **Antigravity 原生侧边栏**：点击对话右上角 `+` 菜单选择 **Swarm Mix**（或对话内按钮 `sidecar://swarm-mix/swarm_board/`），实时查看四档模型算力色带、各成员内联消耗条、跨会话大盘切换、看板检索与 **Models** 能力路由面板。
 - **跨端命令行（`swarm-tokens` & `swarm-router`）**：直接对 Agent 说「查看最近一次 Swarm 的 token 消耗」，或在终端运行：
 

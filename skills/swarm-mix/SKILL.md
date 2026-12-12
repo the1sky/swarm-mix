@@ -43,12 +43,15 @@ description: 跨平台多代理三级算力分流与跨模型家族互审，支�
 
 ## 动态能力探测与自适应路由 (`model_router.py` / `swarm-router`)
 
+Codex 使用宿主细则中的实际派单入口，按本次任务评估风险、复杂度、时限和预算。低风险正式派单用稳定的独立派单 ID 参与限额试用。预览与刷新面板不消耗试用名额。
+
 派发多代理任务前，可运行零依赖脚本 [scripts/model_router.py](scripts/model_router.py)（安装后注册为 `swarm-router`），融合 **L1 本地硬目录与实时配额 + L2 五维基准画像 (`data/model_priors.json`) + L3 历史通过率贝叶斯校准** 自动输出最优派单表（未安装其它厂商 CLI 时静默回退至当前宿主原生模型池，零报错）：
 
 ```bash
 python3 "<本SKILL所在目录>/scripts/model_router.py" --host auto -m       # 输出当前宿主各子任务最优模型与跨厂兜底表
+python3 "<本SKILL所在目录>/scripts/model_router.py" sync
 python3 "<本SKILL所在目录>/scripts/model_router.py" record \
-  --author-model "<编码模型>" --first-pass --verifier-model "<审查模型>" --clean-pass  # 记录验收结果驱动 L3 自校准
+  --run-id "<实际执行 ID>" --artifact "<已核实的产物版本>" --verdict first_pass
 ```
 
 ## Token 消耗审计与实时盯盘 (`swarm-tokens`)

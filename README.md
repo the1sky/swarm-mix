@@ -77,13 +77,13 @@ npx skills add https://github.com/the1sky/swarm-mix --skill swarm-mix -g
 | Tier | Google Antigravity (`swarm`) | Claude Code (`Agent`) | OpenAI Codex (`spawn_agent` + CLI) |
 | :--- | :--- | :--- | :--- |
 | **L1 Core / Arch** | Inherit session model *(or `Carbon High` if on lightweight)* | Session model / `Opus (High)` | Session default model (`High`) |
-| **L2 Standard Coding** | `Gemini 4 Argon (Medium)` / `Codex GPT-6.2-Sol` *(Claude reserved for L1 & Review)* | `std-author` → `Sonnet (Medium)` | `std-author` (`Medium`) |
+| **L2 Standard Coding** | Highest eligible ranked model | `std-author` → `Sonnet (Medium)` | Matching author profile or explicit worker model (`medium`) |
 | **Cross-Family Review** | Gemini ↔ `Claude Opus 5.5` / `Gemini 4 Carbon` *(+ optional local `Codex` GPT bridge)* | `cross-verifier` → `codex exec review` *(`Medium` / `High`)* | `claude -p --model opus` *(`medium` / `high`, fallback `sonnet`)* |
 | **L3 Scout / Docs / Daemons** | `Gemini 4 Hydrogen (Medium)` *(`monitor` off by default; on-demand only)* | `fast-scout` → `Haiku (Medium)` | `fast-scout` (`Low`) |
 
 ## Token Observability (`Swarm Mix` Sidecar UI & `swarm-tokens`)
 
-- **3-Layer Adaptive Capability Routing (`swarm-router`)**: Zero-token local catalog discovery (context windows, effort levels, live quota `%`) + 5D benchmark priors + passive Bayesian outcome calibration — works 100% standalone in any single host and automatically unlocks cross-vendor routing when peer CLIs are present.
+- **Adaptive routing** combines available catalogs, capability priors and task-specific execution evidence. Quality requires a confirmed verdict tied to an execution and artifact. See [Codex setup and limits](skills/swarm-mix/references/codex.md).
 - **Native Antigravity Sidecar Panel**: Open **Swarm Mix** from the conversation `+` header menu (or `[Swarm Mix](sidecar://swarm-mix/swarm_board/)`) for live per-tier allocation bars, inline member token burn, session switching, board filtering, and the **Models** capability/routing tab.
 - **Cross-Host CLIs (`swarm-tokens` & `swarm-router`)**: Ask your agent *"Show token usage for my latest Swarm"*, or run in your terminal:
 

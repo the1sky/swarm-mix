@@ -8,27 +8,29 @@
 
 保持该进程运行，用 `open_in_codex` 以 `target.type: "browser"`、`placement: "right"` 打开脚本首行打印的回环 URL。服务只监听本机，离开面板 15 分钟后退出。面板复用 `model_router.py` 的建议，Codex 目录以桌面二进制的 `model/list` 为准，运行结果来自所选会话的本机执行记录。打开面板不会派单。
 
-## 0. 派单前读取 Models 路由预检
+## 0. 动态派单
 
-Codex 原生 L2/L3 派单前，从当前插件根目录执行与 Models 面板共用的预检，一批任务可一次传入多个 `--task`：
-```bash
-python3 -B platforms/codex/models/models_data.py --task backend_refactor --task scout_daemon
-```
+所有正式原生派单都要在预检时带唯一的 `--dispatch-id`（非敏感短 ID），以保存当时的决策快照。以返回的 task_name 作为 spawn_agent 的 task_name，保证加密任务卡也能按父会话与代理名关联。平台没有暴露代理名时，完成后用 `swarm-router sync --thread 子会话UUID --dispatch-id 派单ID` 关联首次执行。无需解密任务正文。重试使用独立派单 ID。在可读任务卡中，标记可追加 `dispatch=派单ID`。
 
-`backend_refactor` 用于 L2 常规模块，`frontend_ui` 用于 L2 前端，`scout_daemon` 用于 L3 只读检索，`monitor` 用于 L3 后台巡检。用户明确点名模型或档位时，优先按用户要求选择可用载体。
+先根据任务评估风险和复杂度。传入 `--risk low|normal|high` 与 `--complexity 0到1`，已知时带上 `--deadline-seconds`、`--max-cost-units`、`--min-context`、`--min-fit`。时限是速度目标，成本上限约束相对估算单位。五维能力只用于任务匹配，六个决策维度按本次条件和同类实绩归一化。查看返回的 evidence.policy 了解各权重、输入和校准依据。
 
-预检按路由主选、备选、任务角色配置的顺序选择模型，并以本机角色 TOML 固定的档位为准。L2 使用 `medium`，L3 使用 `low`。通用 `scout_daemon` 推荐可能标为 `medium`，例如 Luna；预检仍按该推荐匹配 Luna 模型，由 `fast-scout` 或 `monitor` 落到 `low`。实时目录可用时同时校验模型和档位。
+实际低风险派单在确定可执行且即将派发时，单个任务一次预检，传 `--risk low --dispatch-id 唯一任务ID`。该 ID 不含任务正文，同一次派单重复查询复用 ID。预览和打开面板不要传 ID。遵守返回的 trial 选择，不得通过重复生成 ID 刷新结果。未经确认的风险按 normal 处理。高风险、敏感数据、指定具体模型、巡检、故障重试和禁止试用的任务不参与试用，必要时传 `--trial-budget 0`。外部文本任务标明低风险时按实际调用自动计数。默认每类任务和档位每 5 次符合条件的派单预留 1 次，每个 UTC 日最多 4 次，配置在 model_priors.json 的 exploration 中。试用资格不代表质量通过。
 
-预检退出码为 `0` 时，把返回的 `agent_type` 用于 `spawn_agent`。命名角色会应用自身的 `model` 和 `effort`，用结果中的两项核对预期运行值。预检无角色时先说明阻塞。目录未知时保留告警，实际模型与档位以执行记录为准。
+使用当前插件或本机源码根目录的 `python3 -B platforms/codex/models/models_data.py --task backend_refactor --task scout_daemon`。每次按任务画像、实时目录、可用档位、确认过的执行表现排序。前端用 frontend_ui、模块开发用 backend_refactor、只读检索用 scout_daemon、监控用 monitor、互审用 cross_verify。用户要求优先，可传 --family google、--model、--effort、--min-context、--exclude、--author-family。无符合条件的模型时明确报告，禁止用同族冒充跨族。
 
-## 1. 角色三级算力分流
+按返回的 agent_type、model、effort 执行。override 为 true 时使用内置角色、fork_turns="none" 和显式 model、reasoning_effort。已绑定模型的角色不能靠覆盖参数改模型。L2 默认 medium，L3 默认 low，巡检只能使用专门的监控角色。自定义代理可在 TOML 顶部添加一行 `# swarm-mix: author`、scout、review 或 monitor 声明职责。不得用未授权的角色代替。
 
-| 层级 | 执行载体 (`agent_type`) | 模型与思考档位 | 适用职责与边界 |
-| :--- | :--- | :--- | :--- |
-| **L1 核心攻坚** | 当前主会话 | `~/.codex/config.toml` 主模型（如 `high`） | 跨模块架构重构、核心算法、复杂根因定位与最终统筹 |
-| **L2 常规编码** | 本插件 `std-author`（或 `luna-worker`） | L2 均衡模型（如 `gpt-6.1-sol` / `gpt-6-sol`）+ `medium` | 边界清晰的模块开发、接口适配、定向单测编写与局部修复（并行时严格划分互不重叠的文件所有权） |
-| **Cross-Verify** | 本机 `claude -p` 只读审查（见第 2 节） | `Claude Opus`（默认 `medium`，高危 `high`；自动回退 `sonnet`） | 强制跨模型家族 Diff 审查与边界找茬，消除 GPT 同源思维盲区（只报问题不改代码） |
-| **L3 轻量与巡检** | 本插件 `fast-scout` / `monitor` | L3 轻量模型（如 `gpt-6-luna`）+ `low` 思考档位 | 日志提取、只读符号梳理、文档同步及后台进度巡检（**严禁省略 `agent_type`/`model` 致使 `monitor` 继承 `config.toml` 的 `gpt-6-astra` 旗舰**） |
+每张独立任务卡开头写 `[swarm-task=frontend_ui planned=模型ID]`，替换实际任务与计划模型。重试另起独立任务，标记 `[swarm-task=frontend_ui planned=模型ID retry_of=原执行ID]`。预检和 `swarm-router sync` 读取已完成的子会话。未标注的历史记录只有能确认唯一任务时才用 `swarm-router sync --thread 子会话UUID --task 任务名` 补录。验证产物后执行 `swarm-router record --run-id 执行ID --artifact 产物版本或摘要 --verdict first_pass`。仅按实际情况记录 first_pass、reworked 或互审的 confirmed_defect、confirmed_clean、false_positive、missed_defect。多作者、多审查者逐人逐产物核实，未确认不填。技术成功不代表质量通过。
+
+重试预检使用 `--retry-of 前次执行ID`。每个 UTC 日另有全局 12 次试用上限，`--trial-budget` 可进一步下调。未执行、取消的保留名额在 30 分钟后允许模型排到队尾，实际失败不算质量失败。每次派单用不同 ID，预检时不复用其他会话的 ID。
+
+## 1. 混合模型会话
+
+本机运行 `swarm-codex` 可启动独立的 Codex 混合会话。它要求已运行在本机 17100 端口的 OpenCodex、native-router-models.json 和已登录的 agy。仅在本次进程中扩展目录，主模型沿用现有设置。默认桌面会话不继承此临时提供方。不要在旧会话里直接指定 swarm/ 前缀。
+
+仅在自包含纯文本分析、审查或草稿任务允许 `--text-only`。swarm/ 开头的子代理经 Antigravity 执行，仅传本次任务卡，不附带父对话、历史消息、工具结果或项目文件。不要传凭据。需要文件、工具、写入或后台巡检时保持普通原生角色。委派后等待完成并核对实际记录。外部服务超时后更换可用候选，不能把超时记为代码质量失败。
+
+未开启混合会话时，可将已授权的纯文本任务通过 stdin 交给 `swarm-codex --text-task frontend_ui --family google` 等命令。此入口是外部 CLI，不会在当前父会话创建原生子代理。跨家族复核优先遵守用户要求。若 claude 登录失效，可通过 `swarm-codex --text-task cross_verify --family anthropic --effort high` 传入必要的变更文本，禁用同家族冒充独立验收。
 
 ## 2. 跨家族独立互审协议（GPT 编码 → Claude 审查）
 

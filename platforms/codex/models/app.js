@@ -8,7 +8,7 @@ const ROUTE_GROUPS = [
 ];
 const CHANNEL = { native: "原生", "codex-bridge": "Codex 桥接", "claude-cli": "Claude CLI", "agy-cli": "Antigravity CLI" };
 const RUN_STATE = { completed: ["已完成", "good"], started: ["已启动", "neutral"], aborted: ["已中止", "warn"], error: ["异常", "warn"] };
-const DISPATCH_BASIS = { primary: "主选模型", fallback: "备选模型", role_default: "角色配置兜底" };
+const DISPATCH_BASIS = { primary: "主选模型", fallback: "备选模型", ranked: "可执行候选中评分最高" };
 const timeFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 const byId = id => document.getElementById(id);
 let snapshot = null;
@@ -54,14 +54,27 @@ function evidenceLine(candidate) {
   if (candidate.context_window) evidence.push(`上下文 ${Math.round(candidate.context_window / 1000)}K`);
   if (candidate.prior_source === "card") evidence.push("内置能力先验");
   else if (candidate.prior_source) evidence.push("推断能力先验");
-  const result = candidate.empirical;
-  if (result && (result.author_tasks || result.verifier_reviews)) {
-    if (result.author_tasks) evidence.push(`编码首过 ${result.author_first_pass}/${result.author_tasks}`);
-    if (result.verifier_reviews) evidence.push(`有效审查 ${result.verifier_bug_catches}/${result.verifier_reviews}`);
-  } else {
-    evidence.push("无历史校准样本");
-  }
   return evidence.join(" · ");
+}
+
+function scoreBreakdown(info) {
+  if (!info?.components) return "";
+  const labels = { fit: "匹配", capacity: "容量", quality: "质量", reliability: "可靠性", latency: "速度", cost: "成本" };
+  const values = Object.entries(info.components)
+    .map(([key, value]) => labels[key] + " " + ((info.policy?.weights[key] ?? 0)*100).toFixed(1) + "% · " + Number(value.toFixed(5)));
+  const updated = info.updated ? " · " + timeFormat.format(new Date(info.updated * 1000)) : "";
+  const policy = info.policy;
+  const signal = policy?.signals;
+  const reason = signal ? [
+    ({low:"低风险",normal:"一般风险",high:"高风险"})[signal.risk],
+    "复杂度 " + signal.complexity,
+    signal.deadline_seconds && "目标 " + signal.deadline_seconds + " 秒",
+    signal.max_cost_units && "成本上限 " + signal.max_cost_units,
+    signal.min_context && "上下文下限 " + signal.min_context,
+    ...Object.entries(policy.calibration).filter(([,v]) => v !== 0)
+      .map(([key,v]) => labels[key] + "校准 " + (v > 0 ? "+" : "") + (v*100).toFixed(1) + "%")
+  ].filter(Boolean).join(" · ") : "";
+  return `${info.samples} 次执行 · ${info.assessed} 次确认${updated} · ${reason} · 权重与分值 · ${values.join(" ")}`;
 }
 
 function routeRow(title, route, candidate, catalogById, data, dispatch) {
@@ -69,9 +82,9 @@ function routeRow(title, route, candidate, catalogById, data, dispatch) {
   const heading = el("div", "", "route-heading");
   heading.append(el("h3", title));
   if (Number.isFinite(route.match_score)) {
-    const score = el("span", `${Math.round(route.match_score * 100)}%`, "score");
+    const score = el("span", String(route.match_score), "score");
     score.setAttribute("aria-label", `Swarm Mix 匹配度 ${score.textContent}`);
-    score.title = "Swarm Mix 匹配度";
+    score.title = "六项加权总分，并非成功率";
     heading.append(score);
   }
   const id = splitRecommendation(route.recommended_model);
@@ -90,7 +103,7 @@ function routeRow(title, route, candidate, catalogById, data, dispatch) {
     const otherEfforts = [...new Set(sameModel.filter(run => run.state === "completed" && run.effort && run.effort !== id.effort).map(run => run.effort))];
     if (otherEfforts.length) signals.append(badge(`同模型已实派 · ${otherEfforts.join(" / ")}`, "good"));
   }
-  const detail = el("p", [route.rationale, evidenceLine(candidate)].filter(Boolean).join(" · "), "evidence");
+  const detail = el("p", [evidenceLine(candidate), scoreBreakdown(route.evidence)].filter(Boolean).join(" · "), "evidence");
   row.append(heading, model, signals, detail);
   if (route.fallback_model) {
     const fallback = el("p", "备选 ", "fallback");
@@ -102,8 +115,13 @@ function routeRow(title, route, candidate, catalogById, data, dispatch) {
     if (dispatch.agent_type) {
       preflight.append(el("code", `${dispatch.agent_type} · ${dispatch.model} (${dispatch.effort})`));
       const checks = [DISPATCH_BASIS[dispatch.basis]];
+      if (dispatch.transport === "agy-cli") checks.push("Antigravity · 纯文本");
+      if (dispatch.override) checks.push("动态指定模型");
       if (dispatch.catalog_status === "unknown") checks.push("目录未知");
       preflight.append(document.createTextNode(` · ${checks.join(" · ")}`));
+      if (dispatch.evidence?.id !== route.recommended_model && dispatch.evidence?.components) {
+        preflight.append(el("span", ` · ${dispatch.evidence.score} · ${scoreBreakdown(dispatch.evidence)}`));
+      }
     } else {
       preflight.append(document.createTextNode("暂无匹配的原生角色"));
     }
@@ -122,7 +140,10 @@ function renderRoutes(data, catalogById) {
     list.append(empty("暂无可用的 Swarm Mix 路由建议。"));
     return;
   }
-  for (const group of ROUTE_GROUPS) {
+  const known = new Set(ROUTE_GROUPS.flatMap(group => group.tasks.map(([key]) => key)));
+  const extra = Object.entries(data.recommendations).filter(([key]) => !known.has(key))
+    .map(([key, route]) => [key, route.label || key]);
+  for (const group of [...ROUTE_GROUPS, { tier: "其他", title: "扩展任务", tasks: extra }]) {
     const tasks = group.tasks.filter(([key]) => data.recommendations[key]);
     if (!tasks.length) continue;
     const block = el("div", "", `route-group tier-${group.tier.toLowerCase()}`);
@@ -131,7 +152,12 @@ function renderRoutes(data, catalogById) {
     const rows = el("div", "", "route-rows");
     for (const [key, title] of tasks) {
       const route = data.recommendations[key];
-      rows.append(routeRow(title, route, candidates.get(route.recommended_model), catalogById, data, data.dispatches?.[key]));
+      const row = routeRow(title, route, candidates.get(route.recommended_model), catalogById, data, data.dispatches?.[key]);
+      const text = data.text_dispatches?.[key];
+      if (text?.model && text.model !== data.dispatches?.[key]?.model) {
+        row.append(el("p", `仅提供任务文本时可派给 ${text.model} (${text.effort}) · ${text.evidence.score}`, "dispatch-line"));
+      }
+      rows.append(row);
     }
     block.append(label, rows);
     list.append(block);
@@ -201,6 +227,7 @@ async function refresh() {
     renderRoutes(snapshot, new Map(snapshot.catalog.map(model => [model.id, model])));
     renderRuns(snapshot);
     renderCatalog(snapshot);
+    await dispatchPanel.update(snapshot);
     byId("notice").textContent = snapshot.warnings.join(" ");
     byId("notice").hidden = !snapshot.warnings.length;
     byId("checked-at").textContent = `更新于 ${timeFormat.format(new Date(snapshot.generated_at))}`;

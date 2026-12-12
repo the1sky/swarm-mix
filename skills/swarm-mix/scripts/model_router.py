@@ -7,16 +7,20 @@ host (Antigravity, Claude Code, or OpenAI Codex) and automatically unlocks
 cross-company routing when peer CLIs/catalogs are detected on the machine:
   - Layer 1 (Hard Catalog Facts): Context window, effort levels, modalities, live quota %.
   - Layer 2 (Benchmark Priors): 5D capability card (`data/model_priors.json`) + unknown-model inheritance.
-  - Layer 3 (Empirical Feedback): Passive Swarm board outcome harvesting + explicit `record` hook
-    with Bayesian shrinkage residual updates (activated at n >= 3, bounded to +-0.15).
+  - Layer 3 (Empirical Feedback): task-scoped runtime outcomes and confirmed artifact verdicts,
+    with time decay and prior shrinkage. No board-text inference.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
+import contextlib
 import json
+import math
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -39,18 +43,6 @@ PAREN_EFFORT_RE = re.compile(r"\s*\((low|medium|high|xhigh|max|ultra)\)\s*$", re
 TOML_STR_RE = re.compile(r'^\s*([a-zA-Z0-9_]+)\s*=\s*"([^"]+)"')
 TOML_INT_RE = re.compile(r"^\s*([a-zA-Z0-9_]+)\s*=\s*(\d+)")
 
-DEFECT_RE = re.compile(
-    r"\b(bug|bugs|defect|blocking|needs\s*fix|fail|failed|crash|vulnerability|race\s+condition)\b"
-    r"|阻塞|缺陷|报错|修复|不通过|越界|漏洞",
-    re.IGNORECASE,
-)
-PASS_RE = re.compile(
-    r"\b(lgtm|pass|passed|0\s+blocking|no\s+blocking|approved|all\s+clear)\b"
-    r"|验收通过|全部通过|零阻塞|无阻塞",
-    re.IGNORECASE,
-)
-
-
 def _state_dir() -> Path:
     override = os.environ.get("SWARM_MIX_STATE_DIR", "").strip()
     if override:
@@ -58,10 +50,6 @@ def _state_dir() -> Path:
     xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
     base = Path(xdg) if xdg else (Path.home() / ".cache")
     return base / "swarm-mix"
-
-
-def _telemetry_path() -> Path:
-    return _state_dir() / "telemetry.json"
 
 
 def _agy_cache_path() -> Path:
@@ -89,9 +77,9 @@ def _claude_home() -> Path:
 def load_priors() -> Dict[str, Any]:
     candidates = [
         PRIORS_PATH,
+        _codex_home() / "skills" / "swarm-mix" / "data" / "model_priors.json",
         Path.home() / ".gemini" / "config" / "plugins" / "swarm-mix" / "skills" / "swarm-mix" / "data" / "model_priors.json",
         _claude_home() / "skills" / "swarm-mix" / "data" / "model_priors.json",
-        _codex_home() / "skills" / "swarm-mix" / "data" / "model_priors.json",
     ]
     for p in candidates:
         if p.is_file():
@@ -130,6 +118,8 @@ def infer_vendor_and_tier(base_id: str, priority: Optional[int] = None) -> Tuple
     m = base_id.lower()
     if "gemini" in m:
         vendor = "google"
+    elif "deepseek" in m:
+        vendor = "deepseek"
     elif "claude" in m or m in ("opus", "sonnet", "haiku"):
         vendor = "anthropic"
     elif "gpt-oss" in m:
@@ -192,8 +182,6 @@ def parse_model_lineage(base_id: str, vendor: str, tier: str) -> Tuple[str, Tupl
 def estimate_cost_profile(vendor: str, tier: str, effort: str) -> Tuple[float, str]:
     """Estimate relative token/quota cost units (`0.10` cheapest .. `1.10` heaviest) and `$` tier."""
     base_cost = {"l3": 0.14, "l2": 0.36, "l1": 0.82}.get(tier, 0.45)
-    if vendor == "openai-oss":
-        base_cost = 0.12
     eff_mult = {"low": 0.78, "medium": 1.0, "high": 1.26, "xhigh": 1.45, "max": 1.55, "ultra": 1.55}.get(effort, 1.0)
     units = round(min(1.15, max(0.08, base_cost * eff_mult)), 3)
     cost_tier = "$" if units <= 0.22 else ("$$" if units <= 0.52 else "$$$")
@@ -355,7 +343,7 @@ def discover_agy_pool(agy_models_json: Optional[str], is_native: bool, refresh_a
                         continue
                     parts = re.split(r"\s{2,}|\t", clean, maxsplit=1)
                     mid = parts[0].strip()
-                    if not mid or " " in mid:
+                    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", mid):
                         continue
                     dname = parts[1].strip() if len(parts) > 1 else mid
                     base_id, eff = canonicalize_model_id(mid)
@@ -457,6 +445,8 @@ def discover_codex_pool(is_native: bool) -> Dict[str, Any]:
     if catalog_path.is_file() and catalog_path.resolve() != server_cache.resolve():
         catalog_candidates.append(catalog_path)
 
+    if is_native and os.environ.get("SWARM_MIX_SESSION_CATALOG"):
+        catalog_candidates = [Path(os.environ["SWARM_MIX_SESSION_CATALOG"])]
     for cfile in catalog_candidates:
         try:
             cat = json.loads(cfile.read_text(encoding="utf-8", errors="replace"))
@@ -483,10 +473,12 @@ def discover_codex_pool(is_native: bool) -> Dict[str, Any]:
                     if slug == default_model and cfg_ctx:
                         ctx_win = max(int(ctx_win or 0), cfg_ctx)
                     prio = item.get("priority") if isinstance(item.get("priority"), int) else None
-                    base_id, _ = canonicalize_model_id(slug)
-                    # Expose medium and high variants for top-tier/balanced models, medium for lightweight
+                    base_id, _ = canonicalize_model_id(slug.removeprefix("swarm/"))
+                    # Native dispatch scores each supported effort separately.
                     _, inferred_tier = infer_vendor_and_tier(base_id, prio)
                     target_effs = ["medium", "high"] if inferred_tier in ("l1", "l2") else ["medium"]
+                    if is_native:
+                        target_effs = efforts
                     for eff in target_effs:
                         if eff not in efforts:
                             eff = efforts[-1]
@@ -540,6 +532,14 @@ def discover_claude_pool(is_native: bool) -> Dict[str, Any]:
         )
         if not has_auth:
             return {"available": False, "source": "claude_not_authenticated", "models": []}
+        if not os.environ.get("ANTHROPIC_API_KEY"):
+            try:
+                status = subprocess.run([claude_bin, "auth", "status", "--json"],
+                                        capture_output=True, text=True, timeout=4)
+                if json.loads(status.stdout).get("loggedIn") is False:
+                    return {"available": False, "source": "claude_not_authenticated", "models": []}
+            except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+                return {"available": False, "source": "claude_auth_unknown", "models": []}
 
     specs = [
         ("opus", "claude-opus-5-5", "high", "Claude Opus (High)"),
@@ -614,256 +614,222 @@ def detect_current_host(requested_host: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Layer 3: Local Empirical Outcome Store & Passive Swarm Board Harvester
-# ---------------------------------------------------------------------------
+# Layer 3. v1 aggregate data is preserved in place, never joined to individual runs.
+@contextlib.contextmanager
+def evidence_db():
+    folder = _state_dir()
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with contextlib.closing(sqlite3.connect(folder / "execution-v2.sqlite", timeout=5)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute("""CREATE TABLE IF NOT EXISTS runs (
+            run_id TEXT PRIMARY KEY, task TEXT NOT NULL, actual TEXT NOT NULL, effort TEXT NOT NULL,
+            channel TEXT NOT NULL, status TEXT NOT NULL, finished REAL NOT NULL, elapsed REAL,
+            planned TEXT, retry_of TEXT, cost REAL, artifact TEXT, verdict TEXT, confirmed REAL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS decisions(
+            id TEXT PRIMARY KEY, session TEXT, created REAL, task TEXT, model TEXT,
+            effort TEXT, trial INTEGER, snapshot TEXT)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS attempts(
+            run_id TEXT PRIMARY KEY, decision TEXT, session TEXT, tokens INTEGER)""")
+        yield db
 
-def load_telemetry() -> Dict[str, Any]:
-    path = _telemetry_path()
-    if path.is_file():
-        try:
-            obj = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(obj, dict):
-                obj.setdefault("models", {})
-                obj.setdefault("ingested_sessions", [])
-                return obj
-        except Exception:
-            pass
-    return {"schema_version": "1.0", "last_sync_ts": 0.0, "models": {}, "ingested_sessions": []}
+
+def record_run(run_id, task, actual, effort, channel, status, *, finished=None, elapsed=None,
+               planned=None, retry_of=None, cost=None, decision=None, session=None, tokens=None):
+    if status not in {"success", "timeout", "auth", "error", "cancelled"}:
+        raise ValueError("Invalid execution status")
+    if not all(isinstance(v, str) and v.strip() for v in (run_id, task, actual, effort, channel)):
+        raise ValueError("Missing execution identity")
+    if any(v is not None and (not math.isfinite(v) or v < 0) for v in (elapsed, cost, finished)):
+        raise ValueError("Invalid measurement")
+    with evidence_db() as db:
+        values = (run_id, task, actual, effort, channel, status, finished if finished is not None else time.time(),
+                  elapsed, planned, retry_of, cost)
+        cur = db.execute("""INSERT OR IGNORE INTO runs
+            (run_id,task,actual,effort,channel,status,finished,elapsed,planned,retry_of,cost)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?)""", values)
+        if not cur.rowcount:
+            old = db.execute("SELECT task,actual,effort,channel,status FROM runs WHERE run_id=?", (run_id,)).fetchone()
+            if tuple(old) != values[1:6]:
+                raise ValueError("Conflicting execution ID")
+        db.execute("INSERT OR IGNORE INTO attempts VALUES(?,?,?,?)", (run_id, decision, session, tokens))
+        return bool(cur.rowcount)
 
 
-def save_telemetry(data: Dict[str, Any]) -> None:
-    path = _telemetry_path()
+def confirm_run(run_id, artifact, verdict):
+    if not artifact.strip():
+        raise ValueError("Supply an immutable artifact ID")
+    with evidence_db() as db:
+        row = db.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
+        if not row or row["status"] != "success":
+            raise ValueError("Only a completed execution can be assessed")
+        review = row["task"] == "cross_verify"
+        if verdict not in ({"confirmed_defect", "confirmed_clean", "false_positive", "missed_defect"}
+                           if review else {"first_pass", "reworked"}):
+            raise ValueError("Verdict does not match the task")
+        if row["verdict"]:
+            if (row["artifact"], row["verdict"]) != (artifact, verdict):
+                raise ValueError("Conflicting assessment")
+            return False
+        db.execute("UPDATE runs SET artifact=?,verdict=?,confirmed=? WHERE run_id=?",
+                   (artifact, verdict, time.time(), run_id))
+        return True
+
+
+TASK_MARKER = re.compile(r"^\[swarm-task=([\w.-]+)(?: planned=([\w./-]+))?(?: retry_of=([\w.:-]+))?(?: dispatch=([\w.:-]+))?\]")
+
+
+def agy_cooling(mid):
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]+", mid):
+        return False
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(path)
-    except OSError:
-        pass
+        row = json.loads((_state_dir() / "codex-health" / (mid + ".json")).read_text())
+        return row["ok"] is False and 0 <= time.time() - row["at"] < 300
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
-def _ensure_model_stat(store: Dict[str, Any], base_id: str) -> Dict[str, Any]:
-    models = store.setdefault("models", {})
-    return models.setdefault(
-        base_id,
-        {
-            "author_tasks": 0,
-            "author_first_pass": 0,
-            "author_reworked": 0,
-            "verifier_reviews": 0,
-            "verifier_bug_catches": 0,
-            "total_tokens": 0,
-            "updated_at": "",
-        },
-    )
+def execution_channel(provider, slug):
+    if provider == "swarm_mix" and not slug.startswith("swarm/"):
+        return "native:opencodex"
+    return "native:" + provider
 
 
-def record_explicit_outcome(
-    author_model: Optional[str] = None,
-    first_pass: Optional[bool] = None,
-    tokens: int = 0,
-    verifier_model: Optional[str] = None,
-    caught_bug: Optional[bool] = None,
-) -> Dict[str, Any]:
-    store = load_telemetry()
-    now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-
-    if author_model and first_pass is not None:
-        base_a, _ = canonicalize_model_id(author_model)
-        st = _ensure_model_stat(store, base_a)
-        st["author_tasks"] = int(st.get("author_tasks", 0)) + 1
-        if first_pass:
-            st["author_first_pass"] = int(st.get("author_first_pass", 0)) + 1
-        else:
-            st["author_reworked"] = int(st.get("author_reworked", 0)) + 1
-        if tokens > 0:
-            st["total_tokens"] = int(st.get("total_tokens", 0)) + int(tokens)
-        st["updated_at"] = now_iso
-
-    if verifier_model and caught_bug is not None:
-        base_v, _ = canonicalize_model_stat_id(verifier_model)
-        stv = _ensure_model_stat(store, base_v)
-        stv["verifier_reviews"] = int(stv.get("verifier_reviews", 0)) + 1
-        if caught_bug:
-            stv["verifier_bug_catches"] = int(stv.get("verifier_bug_catches", 0)) + 1
-        stv["updated_at"] = now_iso
-
-    save_telemetry(store)
-    return store
+def agent_name(decision):
+    return "sm_" + hashlib.sha256(decision.encode()).hexdigest()[:16]
 
 
-def canonicalize_model_stat_id(raw: str) -> Tuple[str, str]:
-    return canonicalize_model_id(raw)
-
-
-def sync_agy_swarm_outcomes(force: bool = False) -> Dict[str, Any]:
-    """
-    Passively harvest idempotent Author/Verifier outcomes from completed Antigravity
-    Swarm boards (`members.json` + `board.jsonl`) with zero LLM calls.
-    """
-    store = load_telemetry()
-    now = time.time()
-    if not force and now - float(store.get("last_sync_ts") or 0.0) < 45.0:
-        return store
-
-    brain_dir = _agy_root() / "brain"
-    if not brain_dir.is_dir():
-        store["last_sync_ts"] = now
-        return store
-
-    ingested = set(store.get("ingested_sessions") or [])
-    changed = False
-    now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-
-    try:
-        entries = list(brain_dir.iterdir())
-    except OSError:
-        entries = []
-
-    for conv_dir in entries:
-        cid = conv_dir.name
-        if cid in ingested or not conv_dir.is_dir():
-            continue
-        swarm_dir = conv_dir / ".system_generated" / "swarm"
-        members_file = swarm_dir / "members.json"
-        board_file = swarm_dir / "board.jsonl"
-        if not (members_file.is_file() and board_file.is_file()):
-            continue
-
-        try:
-            roster = json.loads(members_file.read_text(encoding="utf-8", errors="replace"))
-        except Exception:
-            continue
-        members = roster.get("members") if isinstance(roster, dict) else None
-        if not isinstance(members, dict) or not members:
-            continue
-
-        workers = {k: v for k, v in members.items() if isinstance(v, dict) and v.get("role") != "coordinator" and k != "coordinator"}
-        if not workers or not all(bool(v.get("killed")) for v in workers.values()):
-            # Only ingest finished Swarms so multi-round reviews are complete
-            continue
-
-        posts: List[Dict[str, Any]] = []
-        try:
-            for line in board_file.read_text(encoding="utf-8", errors="replace").splitlines():
-                if not line.strip():
-                    continue
-                m = json.loads(line)
-                if isinstance(m, dict) and m.get("agent") and m.get("text"):
-                    posts.append(m)
-        except Exception:
-            continue
-
-        verifiers = [
-            name for name in workers
-            if "verifier" in name.lower() or "review" in name.lower()
-        ]
-        authors = [
-            name for name in workers
-            if name not in verifiers
-            and not any(tag in name.lower() for tag in ("research", "scout", "monitor", "narrator"))
-        ]
-
-        if verifiers and posts:
-            v_posts = [p for p in posts if p.get("agent") in verifiers]
-            if v_posts:
-                caught_defect = any(DEFECT_RE.search(str(p.get("text") or "")) and not PASS_RE.search(str(p.get("text") or "")) for p in v_posts)
-                if len(v_posts) >= 2 and any(DEFECT_RE.search(str(p.get("text") or "")) for p in v_posts[:-1]):
-                    caught_defect = True
-
-                for vname in verifiers:
-                    vmodel = str(workers[vname].get("applied_model") or workers[vname].get("model") or "")
-                    # Check if verifier bridged to Codex in its transcript
-                    v_cid = str(workers[vname].get("conversation_id") or "")
-                    if v_cid:
-                        v_tp = brain_dir / v_cid / ".system_generated" / "logs" / "transcript.jsonl"
-                        bridged_m = _detect_bridged_codex_model(v_tp)
-                        if bridged_m:
-                            vmodel = bridged_m
-                    if vmodel:
-                        base_v, _ = canonicalize_model_id(vmodel)
-                        stv = _ensure_model_stat(store, base_v)
-                        stv["verifier_reviews"] += 1
-                        if caught_defect:
-                            stv["verifier_bug_catches"] += 1
-                        stv["updated_at"] = now_iso
-                        changed = True
-
-                for aname in authors:
-                    if not any(p.get("agent") == aname for p in posts):
-                        continue
-                    amodel = str(workers[aname].get("applied_model") or workers[aname].get("model") or "")
-                    a_cid = str(workers[aname].get("conversation_id") or "")
-                    if a_cid:
-                        a_tp = brain_dir / a_cid / ".system_generated" / "logs" / "transcript.jsonl"
-                        bridged_a = _detect_bridged_codex_model(a_tp)
-                        if bridged_a:
-                            amodel = bridged_a
-                    if amodel:
-                        base_a, _ = canonicalize_model_id(amodel)
-                        sta = _ensure_model_stat(store, base_a)
-                        sta["author_tasks"] += 1
-                        if caught_defect:
-                            sta["author_reworked"] += 1
+def ingest_rollout(path, task=None, dispatch_id=None):
+    """Consume completed child turns only. No prompt, response or error body is stored."""
+    meta, turns, labels = {}, {}, {}
+    active = None
+    tokens = None
+    linked = None
+    first_turn = None
+    count = 0
+    with path.open(encoding="utf-8") as f:
+        for line in f:
+            event = json.loads(line)
+            kind, p = event.get("type"), event.get("payload") or {}
+            if kind == "session_meta":
+                meta = p
+                if not meta.get("parent_thread_id") or not meta.get("id"):
+                    return 0
+                name = (meta.get("agent_path") or "").split("/")[-1]
+                if dispatch_id or name.startswith("sm_"):
+                    with evidence_db() as db:
+                        if dispatch_id:
+                            linked = db.execute("SELECT * FROM decisions WHERE id=?", (dispatch_id,)).fetchone()
+                            if not linked or (linked["session"] and linked["session"] != meta["parent_thread_id"]):
+                                raise ValueError("Dispatch not found in this parent session")
                         else:
-                            sta["author_first_pass"] += 1
-                        sta["updated_at"] = now_iso
-                        changed = True
-
-        ingested.add(cid)
-        changed = True
-
-    store["ingested_sessions"] = sorted(ingested)[-200:]
-    store["last_sync_ts"] = now
-    if changed:
-        save_telemetry(store)
-    return store
-
-
-def _detect_bridged_codex_model(tp_path: Path) -> Optional[str]:
-    tasks_dir = tp_path.parent.parent / "tasks"
-    if tasks_dir.is_dir():
-        try:
-            for tf in sorted(tasks_dir.glob("task-*.log")):
-                txt = tf.read_text(encoding="utf-8", errors="replace")
-                if "[CODEX_BRIDGE_USAGE]" not in txt:
+                            linked = next((r for r in db.execute("SELECT * FROM decisions WHERE session=?",
+                                (meta["parent_thread_id"],)) if agent_name(r["id"])==name),None)
+            elif kind == "turn_context":
+                active = p["turn_id"]
+                if active.startswith("auto-compact-"):
+                    active = None
                     continue
-                for raw in txt.splitlines():
-                    s = raw.strip()
-                    if s.startswith("[CODEX_BRIDGE_USAGE] {") and s.endswith("}"):
-                        payload = json.loads(s[len("[CODEX_BRIDGE_USAGE] "):])
-                        if isinstance(payload, dict) and isinstance(payload.get("model"), str):
-                            return payload["model"]
-        except Exception:
-            pass
-    if not tp_path.is_file():
-        return None
+                first_turn = first_turn or active
+                turns[active] = p
+                tokens = None
+            elif kind == "event_msg" and p.get("type") == "token_count":
+                usage = (p.get("info") or {}).get("total_token_usage") or {}
+                if len(turns) == 1 and isinstance(usage.get("total_tokens"), int):
+                    tokens = usage["total_tokens"]
+            elif kind == "response_item" and p.get("type") == "agent_message" and active:
+                parts = p.get("content", [])
+                if not parts or not parts[0].get("text", "").startswith("Message Type: NEW_TASK"):
+                    continue
+                value = parts[-1].get("encrypted_content") or parts[-1].get("text") or ""
+                match = TASK_MARKER.match(value)
+                if match:
+                    labels[active] = match.groups()
+            elif kind == "event_msg" and p.get("type") == "task_complete":
+                tid = p.get("turn_id")
+                ctx = turns.get(tid, {})
+                label, planned, retry, decision = labels.get(tid, (task, None, None, None))
+                if linked and tid == first_turn:
+                    label, planned, decision = linked["task"], PAREN_EFFORT_RE.sub("", linked["model"]), linked["id"]
+                    retry = json.loads(linked["snapshot"]).get("retry_of") or retry
+                elif dispatch_id:
+                    continue
+                actual, effort = ctx.get("model"), ctx.get("effort")
+                if not label or not actual or not effort or not p.get("completed_at") or not meta:
+                    continue
+                err = str(p.get("error") or "").lower()
+                if not err and not p.get("last_agent_message"):
+                    continue
+                status = ("success" if not err else "timeout" if "timeout" in err else
+                          "auth" if any(s in err for s in ("401", "oauth", "unauthorized")) else
+                          "cancelled" if "cancel" in err else "error")
+                channel = execution_channel(str(meta.get("model_provider") or "unknown"), actual)
+                count += record_run(meta["id"] + ":" + tid, label, actual, effort, channel, status,
+                                    elapsed=p["duration_ms"] / 1000 if p.get("duration_ms") is not None else None,
+                                    finished=p["completed_at"], planned=planned, retry_of=retry,
+                                    decision=decision, session=meta["parent_thread_id"], tokens=tokens)
+    return count
+
+
+def sync_codex():
+    # Query only recent finished/updated child sessions, never parse unrelated main chats.
+    home = _codex_home()
+    index = home / "state_5.sqlite"
+    if not index.is_file():
+        return
     try:
-        with tp_path.open("r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                if "[CODEX_BRIDGE_USAGE]" not in line:
-                    continue
-                d = json.loads(line)
-                if not isinstance(d, dict) or d.get("type") not in ("GENERIC", "SYSTEM_MESSAGE"):
-                    continue
-                content = str(d.get("content") or "")
-                if d.get("type") == "GENERIC" and '"messages":[' in content:
-                    continue
-                for raw in content.splitlines():
-                    s = raw.strip()
-                    if s.startswith("[CODEX_BRIDGE_USAGE] {") and s.endswith("}"):
-                        payload = json.loads(s[len("[CODEX_BRIDGE_USAGE] "):])
-                        if isinstance(payload, dict) and isinstance(payload.get("model"), str):
-                            return payload["model"]
-    except Exception:
-        pass
-    return None
+        with contextlib.closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            rows = db.execute("SELECT rollout_path FROM threads WHERE agent_role IS NOT NULL "
+                              "AND updated_at >= ? ORDER BY updated_at DESC LIMIT 80", (time.time()-7*86400,)).fetchall()
+        for (raw,) in rows:
+            try:
+                path = Path(raw).resolve()
+                if (home / "sessions").resolve() in path.parents and path.stat().st_size <= 16000000:
+                    ingest_rollout(path)
+            except (OSError, KeyError, ValueError, TypeError, AttributeError):
+                continue
+    except (sqlite3.Error, OSError):
+        return
 
 
-# ---------------------------------------------------------------------------
-# Layer 1 + 2 + 3 Composite Capability Scoring & Task Routing
-# ---------------------------------------------------------------------------
+def load_evidence():
+    groups = {}
+    with evidence_db() as db:
+        for row in db.execute("SELECT * FROM runs WHERE finished>=? AND status!='cancelled' ORDER BY finished DESC",
+                              (time.time() - 180 * 86400,)):
+            key = (row["task"], row["actual"], row["effort"], row["channel"])
+            groups.setdefault(key, []).append(dict(row))
+    return groups
 
+
+def adjustments(rows, cfg, now):
+    """Signed evidence residuals around a neutral cold start. Missing measurements have zero weight."""
+    half = max(1, cfg.get("half_life_days", 30)) * 86400
+    prior = max(1, cfg.get("prior_pseudocount", 8))
+    weighted = [(r, 2 ** (-max(0, now-r["finished"])/half)) for r in rows]
+    def residual(metric, center, weight):
+        pairs = [(v, w) for r, w in weighted if (v := metric(r)) is not None]
+        return round(weight * sum((v-center)*w for v, w in pairs) / (prior + sum(w for _, w in pairs)), 6)
+    def quality(r):
+        if r.get("verdict"):
+            return int(r["verdict"] in {"first_pass", "confirmed_defect", "confirmed_clean"})
+    q = residual(quality, .75, 1)
+    rel = residual(lambda r: int(r["status"] == "success"), .9, 1)
+    speed = residual(lambda r: 1/(1+r["elapsed"]/max(1, cfg.get("latency_seconds", 60)))
+                     if r["status"] == "success" and r.get("elapsed") is not None else None,
+                     .5, 1)
+    cost = residual(lambda r: 1/(1+r["cost"]/max(.001, cfg.get("cost_reference_usd", .1)))
+                    if r.get("cost") is not None else None, .5, 1)
+    latest = max(rows, key=lambda r: r["finished"], default=None)
+    return {"quality": q, "reliability": rel, "latency": speed, "cost": cost,
+            "successes": sum(r["status"] == "success" for r in rows),
+            "positive": sum(quality(r) == 1 for r in rows),
+            "confidence": sum(w for _, w in weighted) / (prior + sum(w for _, w in weighted)),
+            "elapsed_mean": _mean(r.get("elapsed") for r in rows if r["status"] == "success"),
+            "cost_mean": _mean(r.get("cost") for r in rows),
+            "samples": len(rows), "assessed": sum(bool(r.get("verdict")) for r in rows),
+            "updated": max((r.get("confirmed") or r["finished"] for r in rows), default=None),
+            "cooling": bool(latest and latest["status"] in {"auth", "timeout", "error"}
+                            and now-latest["finished"] < cfg.get("cooldown_seconds", 300))}
 def _extrapolate_new_generation_prior(
     base_id: str,
     vendor: str,
@@ -909,7 +875,6 @@ def _extrapolate_new_generation_prior(
 def score_candidate(
     cand: Dict[str, Any],
     priors_doc: Dict[str, Any],
-    telemetry: Dict[str, Any],
     discovered_reg: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     base_id = cand["base_id"]
@@ -950,34 +915,6 @@ def score_candidate(
         base_val = float(raw_scores.get(d, 0.75))
         delta = eff_speed_delta if d == "throughput_efficiency" else eff_reason_delta
         scores[d] = max(0.0, min(1.0, base_val + delta))
-
-    # Layer 3 Bayesian Shrinkage Residual Calibration
-    bcfg = priors_doc.get("bayesian_config") or {}
-    kappa = float(bcfg.get("prior_pseudocount", 8.0))
-    min_n = int(bcfg.get("min_samples_to_adapt", 3))
-    max_drift = float(bcfg.get("max_empirical_drift", 0.15))
-
-    mstat = (telemetry.get("models") or {}).get(base_id) or {}
-    a_tasks = int(mstat.get("author_tasks", 0))
-    a_pass = int(mstat.get("author_first_pass", 0))
-    v_revs = int(mstat.get("verifier_reviews", 0))
-    v_catch = int(mstat.get("verifier_bug_catches", 0))
-
-    empirical_delta_author = 0.0
-    empirical_delta_verify = 0.0
-
-    if a_tasks >= min_n:
-        pass_rate = a_pass / max(1, a_tasks)
-        raw_shift = (a_tasks / (kappa + a_tasks)) * (pass_rate - 0.75) * 0.45
-        empirical_delta_author = max(-max_drift, min(max_drift, raw_shift))
-        for d in ("architecture_refactor", "algorithm_state", "frontend_multimodal"):
-            scores[d] = round(max(0.0, min(1.0, scores[d] + empirical_delta_author)), 4)
-
-    if v_revs >= min_n:
-        catch_rate = v_catch / max(1, v_revs)
-        raw_vshift = (v_revs / (kappa + v_revs)) * (catch_rate - 0.35) * 0.40
-        empirical_delta_verify = max(-max_drift, min(max_drift, raw_vshift))
-        scores["bug_hunting"] = round(max(0.0, min(1.0, scores["bug_hunting"] + empirical_delta_verify)), 4)
 
     for d in DIMS:
         scores[d] = round(scores[d], 3)
@@ -1021,15 +958,162 @@ def score_candidate(
         "cost_tier": cost_tier,
         "value_score": value_score,
         "scores": scores,
-        "empirical": {
-            "author_tasks": a_tasks,
-            "author_first_pass": a_pass,
-            "verifier_reviews": v_revs,
-            "verifier_bug_catches": v_catch,
-            "author_shift": round(empirical_delta_author, 4),
-            "verify_shift": round(empirical_delta_verify, 4),
-        },
     }
+
+
+def _mean(values):
+    valid = [v for v in values if v is not None]
+    return sum(valid)/len(valid) if valid else None
+
+
+def add_pressure_flags(parser, dispatch=False):
+    parser.add_argument("--risk", choices=["low", "normal", "high"], default="normal")
+    parser.add_argument("--complexity", type=float, default=None, help="0 to 1")
+    parser.add_argument("--deadline-seconds", type=float, help="Latency target, not an execution timeout")
+    parser.add_argument("--max-cost-units", type=float, help="Hard cap on estimated relative cost per model")
+    parser.add_argument("--min-fit", type=float, default=0, help="Minimum required capability fit (0–1)")
+    if dispatch:
+        parser.add_argument("--session-id", help="Codex session UUID or an opaque local group ID")
+        parser.add_argument("--dispatch-id", help="Stable unique ID for a committed dispatch, omit for previews")
+        parser.add_argument("--trial-budget", type=int, help="Lower the remaining daily ceiling, 0 disables trials")
+
+
+def pressures(args, parser):
+    for ident in ("dispatch_id", "session_id", "retry_of"):
+        v = getattr(args, ident, None)
+        if v is not None and not re.fullmatch(r"[A-Za-z0-9_.:-]{1,96}", v):
+            parser.error(ident + " must be an opaque ID")
+    for name in ("complexity", "min_fit"):
+        v = getattr(args, name)
+        if v is not None and not 0 <= v <= 1:
+            parser.error(name + " must be in [0,1]")
+    for name in ("deadline_seconds", "max_cost_units"):
+        v = getattr(args, name)
+        if v is not None and (not math.isfinite(v) or v <= 0):
+            parser.error(name + " must be positive and finite")
+    if getattr(args, "trial_budget", None) is not None and args.trial_budget < 0:
+        parser.error("trial budget must be non-negative")
+    return {key: getattr(args, key) for key in ("risk", "complexity", "deadline_seconds", "max_cost_units", "min_fit")}
+
+
+def dimension_policy(profile, inputs, rows, cfg, now, min_context=0):
+    """Generate six decision weights. The five skill dimensions only describe task fit."""
+    traits = profile.get("weights", {})
+    speed = traits.get("throughput_efficiency", 0)
+    precision = traits.get("bug_hunting", 0) + traits.get("algorithm_state", 0)
+    risk = {"low": 0, "normal": .5, "high": 1}[inputs.get("risk", "normal")]
+    complexity = inputs.get("complexity")
+    if complexity is None:
+        complexity = min(1, precision + traits.get("architecture_refactor", 0) + .4*traits.get("frontend_multimodal", 0))
+    deadline = inputs.get("deadline_seconds")
+    latency_ref = max(1, cfg.get("latency_seconds", 60))
+    urgency = latency_ref / (latency_ref + deadline) if deadline else 0
+    cap = inputs.get("max_cost_units")
+    scarcity = 1 / (1 + cap) if cap is not None else 0
+    load = min_context / (min_context + 100000) if min_context > 0 else 0
+    demand = {
+        "fit": 2 + 2*complexity + precision,
+        "quality": .8 + 2*risk + precision + complexity,
+        "reliability": .6 + 1.5*risk + urgency,
+        "latency": .2 + speed + 3*urgency,
+        "cost": .15 + .85*speed + 3*scarcity,
+        "capacity": .35 + load*3 + .4*complexity,
+    }
+    # Aggregate only factual evidence. Old observations decay, missing dimensions are neutral.
+    half = max(1, cfg.get("half_life_days", 30)) * 86400
+    prior = max(1, cfg.get("prior_pseudocount", 8))
+    outcomes = {k: [] for k in demand}
+    for row in rows:
+        w = 2 ** (-max(0, now-row["finished"])/half)
+        ok = row["status"] == "success"
+        outcomes["reliability"].append((float(not ok), w))
+        if ok and row.get("verdict"):
+            bad = row["verdict"] in {"reworked", "false_positive", "missed_defect"}
+            outcomes["quality"].append((float(bad), w))
+        if ok and row.get("elapsed") is not None:
+            outcomes["latency"].append((float(row["elapsed"] > (deadline or latency_ref)), w))
+        if row.get("cost") is not None:
+            outcomes["cost"].append((float(row["cost"] > cfg.get("cost_reference_usd", .1)), w))
+    shifts = {}
+    for dim, pairs in outcomes.items():
+        baseline = {"quality": .25, "reliability": .1}.get(dim, .5)
+        delta = sum((v-baseline)*w for v,w in pairs) / (prior + sum(w for _,w in pairs))
+        shifts[dim] = round(max(-.2, min(.2, delta)), 6)
+        demand[dim] *= 1 + shifts[dim]
+    total = sum(demand.values())
+    return {"weights": {d: v/total for d,v in demand.items()},
+            "signals": {"risk": inputs.get("risk", "normal"), "complexity": round(complexity, 4),
+                        "deadline_seconds": deadline, "max_cost_units": cap, "min_context": min_context,
+                        "throughput": speed, "precision": round(precision, 4)},
+            "calibration": shifts, "observations": {d: len(v) for d,v in outcomes.items()}}
+
+
+def trial_identity(model):
+    return canonicalize_model_id(model.removeprefix("swarm/"))[0]
+
+
+def reserve_trial(task, choices, dispatch_id, params, *, limit=None, now=None):
+    """Consume at most one slot, after capability, cost, role and catalog filtering."""
+    if not dispatch_id or not choices:
+        return 0, {"reason": "preview"}
+    now = time.time() if now is None else now
+    day = int(now // 86400)
+    effort = choices[0]["effort"]
+    interval = max(1, int(params.get("interval", 5)))
+    budget = max(0, int(params.get("per_day", 4)))
+    global_cap = max(0, int(params.get("global_per_day", 12)))
+    if limit is not None:
+        budget = min(budget, max(0, limit))
+        global_cap = min(global_cap, max(0, limit))
+    if not budget or not global_cap:
+        return 0, {"reason": "disabled"}
+    scope = json.dumps([task, effort], separators=(",", ":"))
+    by_key = {}
+    for i, o in enumerate(choices):
+        key = trial_identity(o["model"])
+        if (o["evidence"].get("capability", 0) >= params.get("min_fit", .75)
+                and not o["evidence"].get("superseded") and o["evidence"].get("trial_eligible", True)):
+            by_key.setdefault(key, i)
+    with evidence_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS trial_queue(
+            seq INTEGER PRIMARY KEY, scope TEXT, model TEXT, UNIQUE(scope, model))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS dispatch_log(
+            scope TEXT, request TEXT, day INTEGER, model TEXT, trial INTEGER, evidence TEXT,
+            PRIMARY KEY(scope,request))""")
+        previous = db.execute("SELECT * FROM dispatch_log WHERE scope=? AND request=?", (scope,dispatch_id)).fetchone()
+        if previous:
+            index = next((i for i,o in enumerate(choices) if o["model"] == previous["model"]), None)
+            if index is None:
+                raise ValueError("Previous choice unavailable. Use a separate retry ID")
+            return index, {"reason": "replay", "trial": bool(previous["trial"])}
+        known = {trial_identity(row[0]) for row in db.execute(
+            "SELECT DISTINCT actual FROM runs WHERE task=? AND effort=? AND status!='cancelled'", (task,effort))}
+        for row in db.execute("SELECT model,evidence FROM dispatch_log WHERE scope=? AND trial=1", (scope,)):
+            if json.loads(row["evidence"]).get("reserved_until", 0) > now:
+                known.add(trial_identity(row["model"]))
+        for key in sorted(by_key.keys() - known):
+            db.execute("INSERT OR IGNORE INTO trial_queue(scope,model) VALUES (?,?)", (scope,key))
+        active = [r[0] for r in db.execute("SELECT model FROM trial_queue WHERE scope=? ORDER BY seq", (scope,))
+                  if r[0] in by_key and r[0] not in known]
+        count, spent = db.execute("SELECT count(*),coalesce(sum(CASE WHEN day=? THEN trial ELSE 0 END),0) "
+                                  "FROM dispatch_log WHERE scope=?", (day,scope)).fetchone()
+        all_spent = db.execute("SELECT count(*) FROM dispatch_log WHERE day=? AND trial=1", (day,)).fetchone()[0]
+        remaining = max(0, min(budget-spent, global_cap-all_spent))
+        use = bool(active and (count+1) % interval == 0 and remaining)
+        index = by_key[active[0]] if use else 0
+        selected = choices[index]
+        explanation = {"reason": "fifo_trial" if use else "budget_exhausted" if not remaining else "ranked",
+                       "trial": use, "interval": interval, "queue_length": len(active),
+                       "remaining_today": remaining-int(use), "eligible_dispatch": count+1}
+        if use:
+            # A cancelled/unstarted reservation may rejoin at the tail after expiry.
+            db.execute("DELETE FROM trial_queue WHERE scope=? AND model=?", (scope,active[0]))
+        db.execute("INSERT INTO dispatch_log VALUES (?,?,?,?,?,?)",
+                   (scope, dispatch_id, day, selected["model"], int(use),
+                    json.dumps({"decision": explanation, "reserved_until": now+params.get("lease_seconds", 1800),
+                                "score": selected["evidence"]}, ensure_ascii=False)))
+        return index, explanation
 
 
 def compute_routing_plan(
@@ -1038,11 +1122,18 @@ def compute_routing_plan(
     author_family: Optional[str] = None,
     min_context: int = 0,
     refresh_agy: bool = False,
+    live_agy=None,
+    context=None,
 ) -> Dict[str, Any]:
     resolved_host = detect_current_host(host)
     priors_doc = load_priors()
-    telemetry = sync_agy_swarm_outcomes(force=False)
-
+    if resolved_host == "codex":
+        sync_codex()
+    evidence = load_evidence()
+    now = time.time()
+    native_channel = "native:" + resolved_host
+    if resolved_host == "codex":
+        native_channel = "native:swarm_mix" if os.environ.get("SWARM_MIX_SESSION_CATALOG") else "native:openai"
     pools: Dict[str, Any] = {}
     raw_candidates: List[Dict[str, Any]] = []
 
@@ -1054,12 +1145,7 @@ def compute_routing_plan(
         raw_candidates.extend(p_agy["models"])
         if p_codex["available"]:
             raw_candidates.extend(p_codex["models"])
-        # Unlock external claude-cli pool whenever Antigravity's native Anthropic bucket is low (<15%) or exhausted
-        has_healthy_native_claude = any(
-            "claude" in m["base_id"] and (m.get("quota_pct") is None or m.get("quota_pct", 1.0) >= 0.15)
-            for m in p_agy["models"]
-        )
-        if p_claude["available"] and not has_healthy_native_claude:
+        if p_claude["available"]:
             raw_candidates.extend(p_claude["models"])
     elif resolved_host == "claude":
         p_claude = discover_claude_pool(is_native=True)
@@ -1070,17 +1156,24 @@ def compute_routing_plan(
         if p_codex["available"]:
             raw_candidates.extend(p_codex["models"])
         if p_agy["available"]:
-            raw_candidates.extend([m for m in p_agy["models"] if "gemini-4" in m["base_id"]])
+            raw_candidates.extend(m for m in p_agy["models"] if m["base_id"].startswith("gemini-"))
     else:  # codex
         p_codex = discover_codex_pool(is_native=True)
         p_claude = discover_claude_pool(is_native=False)
-        p_agy = discover_agy_pool(None, is_native=False, refresh_agy=refresh_agy)
+        p_agy = discover_agy_pool(agy_models_json, is_native=False, refresh_agy=refresh_agy)
+        if live_agy is not None:
+            quotas = {m["id"]: m.get("quota_pct") for m in p_agy["models"]}
+            p_agy = {"source": "agy_live", "available": True, "models": [
+                {"id": mid, "base_id": canonicalize_model_id(mid)[0], "effort": canonicalize_model_id(mid)[1],
+                 "quota_pct": quotas.get(mid), "channel": "agy-cli"} for mid in sorted(live_agy)]}
         pools = {"codex": p_codex["source"], "claude_cli": p_claude["source"], "agy_cli": p_agy["source"]}
         raw_candidates.extend(p_codex["models"])
         if p_claude["available"]:
             raw_candidates.extend(p_claude["models"])
         if p_agy["available"]:
-            raw_candidates.extend([m for m in p_agy["models"] if "gemini-4" in m["base_id"]])
+            raw_candidates.extend(m for m in p_agy["models"]
+                                  if m["base_id"].startswith(("gemini-", "claude-"))
+                                  and "orchestrator" not in m["id"])
 
     # Persist & flag newly discovered models outside static `model_priors.json`
     static_cards = priors_doc.get("models") or {}
@@ -1094,12 +1187,9 @@ def compute_routing_plan(
         cand_meta.append((b, v, t))
     discovered_reg = sync_discovered_registry(cand_meta, static_cards)
 
-    scored_all = [score_candidate(c, priors_doc, telemetry, discovered_reg) for c in raw_candidates]
+    scored_all = [score_candidate(c, priors_doc, discovered_reg) for c in raw_candidates]
 
-    # Generation supersession + cold-start Bayesian warm inheritance:
-    # 1. Newer versions in the same `(channel, lineage)` mark older versions `superseded_by`
-    #    and inherit 60% of positive empirical shift while cold-starting (`<3` samples).
-    # 2. Older major families (e.g. `gpt-5.6-*` when `gpt-6.*` is available) are also marked superseded.
+    # Versions affect the capability prior, never transfer another run's verdict.
     lineage_latest: Dict[Tuple[str, str], Tuple[Tuple[int, int], str, Dict[str, Any]]] = {}
     vendor_tier_max_major: Dict[Tuple[str, str, str], Tuple[int, str]] = {}
     for m in scored_all:
@@ -1117,17 +1207,6 @@ def compute_routing_plan(
         if not prev_maj or ver_t[0] > prev_maj[0]:
             vendor_tier_max_major[vt_key] = (ver_t[0], m["base_id"])
 
-    # Warm-start transfer from battle-tested predecessor -> cold-start successor
-    best_pos_shift_by_lineage: Dict[Tuple[str, str], Tuple[float, float]] = {}
-    for m in scored_all:
-        lkey = (m["channel"], m["lineage"])
-        emp = m["empirical"]
-        cur_a, cur_v = best_pos_shift_by_lineage.get(lkey, (0.0, 0.0))
-        best_pos_shift_by_lineage[lkey] = (
-            max(cur_a, float(emp.get("author_shift") or 0.0)),
-            max(cur_v, float(emp.get("verify_shift") or 0.0)),
-        )
-
     for m in scored_all:
         ver_t = tuple(m["version"])
         if ver_t == (0, 0):
@@ -1141,20 +1220,12 @@ def compute_routing_plan(
             maj_info = vendor_tier_max_major.get(vt_key)
             if maj_info and ver_t[0] < maj_info[0]:
                 m["superseded_by"] = maj_info[1]
-            elif latest and m["base_id"] == latest[1]:
-                # Warm-start cold successor from predecessor's positive empirical delta
-                emp = m["empirical"]
-                inh_a, inh_v = best_pos_shift_by_lineage.get(lkey, (0.0, 0.0))
-                if emp["verifier_reviews"] < 3 and inh_v > 0.0:
-                    warm_v = round(inh_v * 0.6, 4)
-                    m["scores"]["bug_hunting"] = round(min(1.0, m["scores"]["bug_hunting"] + warm_v), 3)
-                    emp["inherited_verify_shift"] = warm_v
-                if emp["author_tasks"] < 3 and inh_a > 0.0:
-                    warm_a = round(inh_a * 0.6, 4)
-                    for d in ("architecture_refactor", "algorithm_state", "frontend_multimodal"):
-                        m["scores"][d] = round(min(1.0, m["scores"][d] + warm_a), 3)
-                    emp["inherited_author_shift"] = warm_a
-
+    for m in scored_all:
+        slug = PAREN_EFFORT_RE.sub("", m["id"])
+        if m["channel"] == "agy-cli" or (resolved_host == "codex" and slug.startswith("swarm/")):
+            mid = m["id"] if m["channel"] == "agy-cli" else slug[6:] + "-" + m["effort"]
+            if agy_cooling(mid):
+                m.update(available=False, unavailable_reason="recent_transport_failure")
     eligible = [
         m for m in scored_all
         if m["available"] and m["context_window"] >= int(min_context or 0)
@@ -1175,33 +1246,31 @@ def compute_routing_plan(
     }.get(str(default_author_vendor).lower(), str(default_author_vendor).lower())
 
     recommendations: Dict[str, Any] = {}
+    rankings = {}
     task_profiles = priors_doc.get("task_profiles") or {}
 
-    # Cost-effectiveness weights ("Better Effect & Lower Cost First"):
-    # L3/L2 tasks weight cost savings heavily; L1/Verify tasks prioritize peak quality while breaking near-ties by cost.
-    cost_weights = {
-        "scout_daemon": 0.16,
-        "backend_refactor": 0.11,
-        "frontend_ui": 0.05,
-        "cross_verify": 0.04,
-        "architecture": 0.02,
-        "algorithm_state": 0.02,
-    }
-    has_non_anthropic_alt = any(
-        x["vendor"] != "anthropic" and "/" not in str(x["base_id"]) for x in eligible
-    )
-    non_l1_tasks = {"backend_refactor", "frontend_ui", "scout_daemon"}
-
+    context = context or {}
+    trial_policy = priors_doc.get("exploration", {})
     for task_key, tprof in task_profiles.items():
         weights = tprof.get("weights") or {}
         pref_eff = tprof.get("preferred_effort", "medium")
         target_tier = tprof.get("tier", "l2")
         need_hetero = bool(tprof.get("require_heterogeneous_family"))
-        cost_w = float(cost_weights.get(task_key, 0.05))
-        protect_claude = has_non_anthropic_alt and (task_key in non_l1_tasks)
-
-        ranked: List[Tuple[float, Dict[str, Any], str]] = []
+        if resolved_host == "codex" and target_tier == "l3":
+            pref_eff = "low"
+        cfg = {**priors_doc.get("bayesian_config", {}), **tprof.get("feedback", {})}
+        rows = [row for (task, *_), group in evidence.items() if task == task_key for row in group]
+        policy = dimension_policy(tprof, context, rows, cfg, now, min_context)
+        if context.get("deadline_seconds"):
+            cfg["latency_seconds"] = context["deadline_seconds"]
+        w = policy["weights"]
+        ranked = []
         for m in eligible:
+            if context.get("max_cost_units") is not None and m["cost_units"] > context["max_cost_units"]:
+                continue
+            fit = sum(float(weights.get(d, 0)) * m["scores"][d] for d in DIMS)
+            if fit < context.get("min_fit", 0):
+                continue
             # Tier suitability guards
             if task_key == "scout_daemon" and m["tier"] == "l1":
                 tier_pen = -0.35
@@ -1214,98 +1283,43 @@ def compute_routing_plan(
             else:
                 tier_pen = 0.0
 
-            # Claude quota conservation: reserve Anthropic models strictly for L1 & cross_verify
-            # whenever non-Anthropic models (Gemini / OpenAI Codex) are available.
-            claude_guard_pen = -0.34 if (protect_claude and m["vendor"] == "anthropic") else 0.0
-
-            # Demote older superseded generations so newly detected versions automatically take over
-            legacy_pen = -0.12 if m.get("superseded_by") else 0.0
-
-            # Unverified custom LAN/local endpoints (e.g. `host/model`) should not outrank primary flagships automatically
-            is_custom_ep = "/" in str(m["base_id"])
-            local_ep_pen = -0.18 if is_custom_ep else 0.0
-
-            cap_score = sum(float(weights.get(d, 0.0)) * float(m["scores"].get(d, 0.0)) for d in DIMS)
-            cost_bonus = cost_w * max(0.0, 1.0 - float(m.get("cost_units") or 0.5))
-
-            if m["channel"] == "native":
-                native_bonus = 0.05 if task_key in ("architecture", "frontend_ui", "backend_refactor") else 0.02
-            elif m["channel"] == "claude-cli":
-                native_bonus = -0.15 if task_key == "scout_daemon" else -0.05
-            else:
-                native_bonus = -0.15 if task_key == "scout_daemon" else 0.0
-
-            effort_bonus = 0.03 if m["effort"] == pref_eff else 0.0
-
-            qpct = m.get("quota_pct")
-            quota_pen = -0.18 if (qpct is not None and qpct < 0.15) else 0.0
-
-            hetero_pen = 0.0
-            note_parts: List[str] = []
-            if need_hetero:
-                if (
-                    is_custom_ep
-                    or m["vendor"] == norm_author_vendor
-                    or (norm_author_vendor == "openai" and m["vendor"] == "openai-oss")
-                ):
-                    hetero_pen = -0.35
-                    note_parts.append("unverified-local-ep" if is_custom_ep else "same-family-fallback")
-                else:
-                    note_parts.append(f"cross-family vs {norm_author_vendor}")
-
-            if protect_claude and m["vendor"] == "anthropic":
-                note_parts.append("claude-l1-only-fallback")
-            if m.get("is_new"):
-                note_parts.append("new-model")
-            if cost_w >= 0.05 and m.get("cost_tier") in ("$", "$$"):
-                note_parts.append(f"value({m['cost_tier']})")
-            if qpct is not None and qpct < 0.15:
-                note_parts.append(f"low-quota({int(qpct * 100)}%)")
-            if m["channel"] != "native":
-                note_parts.append(f"via {m['channel']}")
-
-            raw_total = (
-                cap_score
-                + cost_bonus
-                + native_bonus
-                + effort_bonus
-                + tier_pen
-                + claude_guard_pen
-                + legacy_pen
-                + local_ep_pen
-                + quota_pen
-                + hetero_pen
-            )
-            ranked.append((raw_total, m, ", ".join(note_parts) if note_parts else "native optimal"))
+            if need_hetero and (m["vendor"] == "other" or m["vendor"].removesuffix("-oss") == norm_author_vendor.removesuffix("-oss")):
+                continue
+            slug = PAREN_EFFORT_RE.sub("", m["id"])
+            channel = execution_channel(native_channel[7:], slug) if m["channel"] == "native" else m["channel"]
+            stats = adjustments(evidence.get((task_key, slug, m["effort"], channel), []), cfg, now)
+            if stats["cooling"]:
+                continue
+            quota = m["quota_pct"]
+            headroom = 1 - min_context / max(1, m["context_window"]) if min_context else .5
+            metrics = {
+                "fit": fit + tier_pen + (.03 if m["effort"] == pref_eff else 0) - (.12 if m.get("superseded_by") else 0),
+                "quality": .75 + stats["quality"],
+                "reliability": .9 + stats["reliability"],
+                "latency": .5 + stats["latency"],
+                "cost": .5 + (.5 - min(1, m["cost_units"])) * .5 + stats["cost"],
+                "capacity": headroom if quota is None else min(headroom, quota / .3),
+            }
+            components = {d: round(w[d] * max(0, min(1, value)), 7) for d,value in metrics.items()}
+            score = round(sum(components.values()), 6)
+            detail = {"id": m["id"], "channel": m["channel"], "score": score,
+                      "normalized": {k:max(0,min(1,v)) for k,v in metrics.items()},
+                      "raw": {k:stats[k] for k in ("successes","positive","confidence","elapsed_mean","cost_mean")},
+                      "fit_adjustments": {"tier":tier_pen,"effort":.03 if m["effort"] == pref_eff else 0,
+                                          "generation":-.12 if m.get("superseded_by") else 0},
+                      "policy": policy, "capability": round(fit, 6), "cost_units": m["cost_units"],
+                      "superseded": bool(m.get("superseded_by")), "trial_eligible": quota is None or quota >= .15,
+                      "components": components, "samples": stats["samples"], "assessed": stats["assessed"],
+                      "updated": stats["updated"], "execution_channel": channel}
+            ranked.append((score, m, detail))
 
         ranked.sort(key=lambda x: x[0], reverse=True)
+        rankings[task_key] = [item[2] for item in ranked]
         if ranked:
-            best_score, best_m, reason = ranked[0]
-            alt = next(
-                (
-                    item[1]["id"]
-                    for item in ranked[1:]
-                    if not item[1].get("superseded_by")
-                    and not (protect_claude and item[1]["vendor"] == "anthropic")
-                    and (item[1]["base_id"] != best_m["base_id"] or item[1]["channel"] != best_m["channel"])
-                ),
-                next(
-                    (
-                        item[1]["id"]
-                        for item in ranked[1:]
-                        if not item[1].get("superseded_by")
-                        and (item[1]["base_id"] != best_m["base_id"] or item[1]["channel"] != best_m["channel"])
-                    ),
-                    next(
-                        (
-                            item[1]["id"]
-                            for item in ranked[1:]
-                            if item[1]["base_id"] != best_m["base_id"] or item[1]["channel"] != best_m["channel"]
-                        ),
-                        None,
-                    ),
-                ),
-            )
+            best_score, best_m, detail = ranked[0]
+            reason = "cross-family vs " + norm_author_vendor if need_hetero else "task profile"
+            alt = next((item["id"] for _, item, _ in ranked[1:]
+                        if item["base_id"] != best_m["base_id"]), None)
             recommendations[task_key] = {
                 "task": task_key,
                 "label": tprof.get("label", task_key),
@@ -1314,7 +1328,8 @@ def compute_routing_plan(
                 "channel": best_m["channel"],
                 "cost_tier": best_m.get("cost_tier", "$$"),
                 "value_score": best_m.get("value_score", 1.0),
-                "match_score": round(min(1.0, max(0.0, best_score)), 3),
+                "match_score": best_score,
+                "evidence": detail,
                 "fallback_model": alt,
                 "rationale": reason,
             }
@@ -1344,6 +1359,9 @@ def compute_routing_plan(
         "pools": pools,
         "new_models_detected": new_models,
         "recommendations": recommendations,
+        "rankings": rankings,
+        "task_profiles": task_profiles,
+        "exploration": trial_policy,
         "models": unique_models,
     }
 
@@ -1368,34 +1386,38 @@ def render_markdown(plan: Dict[str, Any]) -> str:
 def main(argv: Optional[List[str]] = None) -> int:
     raw_args = list(sys.argv[1:] if argv is None else argv)
     if raw_args and raw_args[0] == "record":
-        rp = argparse.ArgumentParser(prog="model_router.py record")
-        rp.add_argument("--author-model", default=None)
-        grp_a = rp.add_mutually_exclusive_group()
-        grp_a.add_argument("--first-pass", action="store_true")
-        grp_a.add_argument("--reworked", action="store_true")
-        rp.add_argument("--tokens", type=int, default=0)
-        rp.add_argument("--verifier-model", default=None)
-        grp_v = rp.add_mutually_exclusive_group()
-        grp_v.add_argument("--caught-bug", action="store_true")
-        grp_v.add_argument("--clean-pass", action="store_true")
+        rp = argparse.ArgumentParser(prog="swarm-router record")
+        rp.add_argument("--run-id", required=True)
+        rp.add_argument("--artifact", required=True)
+        rp.add_argument("--verdict", required=True)
         ns = rp.parse_args(raw_args[1:])
-        fp = True if ns.first_pass else (False if ns.reworked else None)
-        cb = True if ns.caught_bug else (False if ns.clean_pass else None)
-        out = record_explicit_outcome(
-            author_model=ns.author_model,
-            first_pass=fp,
-            tokens=ns.tokens,
-            verifier_model=ns.verifier_model,
-            caught_bug=cb,
-        )
-        print(json.dumps({"recorded": True, "models": out.get("models", {})}, ensure_ascii=False))
+        try:
+            changed = confirm_run(ns.run_id, ns.artifact, ns.verdict)
+        except ValueError as exc:
+            rp.error(str(exc))
+        print(json.dumps({"recorded": changed, "run_id": ns.run_id}))
         return 0
 
     if raw_args and raw_args[0] == "sync":
-        out = sync_agy_swarm_outcomes(force=True)
-        print(json.dumps({"synced": True, "ingested_count": len(out.get("ingested_sessions", [])), "models": out.get("models", {})}, ensure_ascii=False))
+        rp = argparse.ArgumentParser(prog="swarm-router sync")
+        rp.add_argument("--thread")
+        rp.add_argument("--task")
+        rp.add_argument("--dispatch-id")
+        ns = rp.parse_args(raw_args[1:])
+        if ns.thread:
+            if not (ns.task or ns.dispatch_id) or not re.fullmatch(r"[a-f0-9-]{36}", ns.thread):
+                rp.error("Expected a child thread UUID and --task or --dispatch-id")
+            paths = list((_codex_home() / "sessions").glob("*/*/*/rollout-*-" + ns.thread + ".jsonl"))
+            if len(paths) != 1:
+                rp.error("Child rollout not found or ambiguous")
+            ingest_rollout(paths[0], ns.task, ns.dispatch_id)
+        else:
+            sync_codex()
+        with evidence_db() as db:
+            print(json.dumps([dict(r) for r in db.execute(
+                "SELECT run_id,task,actual,effort,channel,status,elapsed,planned,retry_of,verdict FROM runs "
+                "ORDER BY finished DESC LIMIT 20")], ensure_ascii=False))
         return 0
-
     if raw_args and raw_args[0] in ("recommend", "route"):
         raw_args = raw_args[1:]
 
@@ -1405,6 +1427,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--author-family", default=None, help="Author vendor family (google|anthropic|openai) for cross-verify routing.")
     p.add_argument("--min-context", type=int, default=0, help="Minimum context window filter.")
     p.add_argument("--refresh-agy", action="store_true", help="Refresh Antigravity model catalog via `agy models` CLI.")
+    add_pressure_flags(p)
     p.add_argument("--markdown", "-m", action="store_true", help="Format output as a Markdown routing table.")
     args = p.parse_args(raw_args)
 
@@ -1414,6 +1437,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         author_family=args.author_family,
         min_context=args.min_context,
         refresh_agy=args.refresh_agy,
+        context=pressures(args, p),
     )
     if args.markdown:
         print(render_markdown(plan))

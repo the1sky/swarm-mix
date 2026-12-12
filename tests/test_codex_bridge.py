@@ -126,6 +126,7 @@ class TestCodexBridgeFastPath(unittest.TestCase):
 
             with patch.dict("os.environ", {"SWARM_MIX_CODEX_BIN": ""}, clear=False), \
                  patch("shutil.which", return_value=str(old_bin)), \
+                 patch("os.path.isfile", side_effect=lambda p: str(p).startswith(tmp + "/")), \
                  patch.object(Path, "home", return_value=Path(tmp)):
                 chosen = cb._find_codex_bin()
             self.assertEqual(chosen, str(new_bin))

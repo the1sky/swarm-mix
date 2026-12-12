@@ -14,12 +14,15 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from models_data import get_snapshot
+from journal import read_snapshot
 
 
 HERE = Path(__file__).resolve().parent
 STATIC = {
     "": ("index.html", "text/html; charset=utf-8"),
     "app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "history.js": ("history.js", "text/javascript; charset=utf-8"),
+    "history.js": ("history.js", "text/javascript; charset=utf-8"),
     "styles.css": ("styles.css", "text/css; charset=utf-8"),
 }
 
@@ -54,6 +57,10 @@ class ModelsHandler(BaseHTTPRequestHandler):
         route = path[len(self.server.prefix):]
         if route == "api/models":
             self.write_response(self.server.models(), "application/json; charset=utf-8")
+        elif route.startswith("api/decision/"):
+            from urllib.parse import unquote
+            snap = read_snapshot(unquote(route[13:]))
+            self.write_response(json.dumps(snap, ensure_ascii=False).encode(), "application/json; charset=utf-8")
         elif route in STATIC:
             file, mime = STATIC[route]
             self.write_response((HERE / file).read_bytes(), mime)

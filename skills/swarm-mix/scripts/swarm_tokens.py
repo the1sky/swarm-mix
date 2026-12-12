@@ -896,6 +896,8 @@ def _parse_codex_rollout(path: Path) -> Optional[Dict[str, Any]]:
                 if t == "session_meta":
                     sid = str(p.get("id") or p.get("session_id") or "")
                     cwd = str(p.get("cwd") or "")
+                    parent_id = str(p.get("parent_thread_id") or "")
+                    role = str(p.get("agent_role") or ("subagent" if parent_id else "main"))
                     src = p.get("source")
                     if isinstance(src, dict):
                         sub = src.get("subagent")
@@ -920,6 +922,8 @@ def _parse_codex_rollout(path: Path) -> Optional[Dict[str, Any]]:
                         "turn_aborted": "aborted",
                         "error": "error",
                     }[p["type"]]
+                    if p.get("type") == "task_complete" and p.get("error"):
+                        run_state = "error"
                 elif t == "event_msg" and p.get("type") == "token_count":
                     info = p.get("info")
                     if isinstance(info, dict) and isinstance(info.get("total_token_usage"), dict):

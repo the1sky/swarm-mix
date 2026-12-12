@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>Swarm Mix · Models</title>
   <link rel="stylesheet" href="styles.css">
+  <script src="history.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -17,22 +18,36 @@
       </div>
       <button type="button" id="refresh">刷新数据</button>
     </header>
-    <nav aria-label="跳转到面板区块">
-      <a href="#routes">路由建议</a><a href="#runs">实单记录</a><a href="#catalog">模型目录</a>
+    <nav aria-label="面板视图">
+      <a href="#history">派单回放</a><a href="#routes">实时预检</a><a href="#runs">会话实单</a><a href="#catalog">模型目录</a>
     </nav>
     <p class="notice" id="notice" role="status">正在读取 Swarm Mix 路由、Codex 目录和本机实单记录…</p>
 
-    <section id="routes" aria-labelledby="routes-heading">
-      <header class="section-header"><h2 id="routes-heading">路由建议</h2><span class="section-meta" id="route-summary"></span></header>
+    <section id="history">
+      <header class="section-header"><h2>派单回放</h2><span class="section-meta" id="history-count"></span></header>
+      <div class="filters">
+        <label>会话<select id="session-filter"></select></label>
+        <label>任务<select id="task-filter"></select></label>
+        <label>执行日期<input type="date" id="day-filter"></label>
+        <button id="clear-filter">重置</button>
+      </div>
+      <label class="chooser">派单时间与模型<select id="decision-filter"></select></label>
+      <div id="history-view" aria-live="polite"></div>
+    </section>
+    <section id="routes" hidden aria-labelledby="routes-heading">
+      <header class="section-header"><h2 id="routes-heading">实时预检</h2><span class="section-meta" id="route-summary"></span></header>
+      <label class="chooser">当前目录 · 未发起调用<select id="preview-filter"></select></label>
+      <div id="preview-view"></div>
+      <h2>所有任务建议</h2>
       <div id="route-list" class="routes"></div>
     </section>
 
-    <section id="runs" aria-labelledby="runs-heading">
+    <section id="runs" hidden aria-labelledby="runs-heading">
       <header class="section-header"><h2 id="runs-heading">实际派单</h2><span class="section-meta" id="run-summary"></span></header>
       <div id="run-list" class="runs"></div>
     </section>
 
-    <section id="catalog" aria-labelledby="catalog-heading">
+    <section id="catalog" hidden aria-labelledby="catalog-heading">
       <header class="section-header"><h2 id="catalog-heading">Codex 模型目录</h2><span class="section-meta" id="catalog-summary"></span></header>
       <div class="catalog-controls">
         <label class="search-label" for="model-search">筛选模型</label>

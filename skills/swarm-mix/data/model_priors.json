@@ -3,9 +3,12 @@
   "updated_at": "2026-11-16",
   "bayesian_config": {
     "prior_pseudocount": 8.0,
-    "min_samples_to_adapt": 3,
-    "max_empirical_drift": 0.15
+    "half_life_days": 30,
+    "cooldown_seconds": 300,
+    "latency_seconds": 60,
+    "cost_reference_usd": 0.1
   },
+  "exploration": {"interval": 5, "per_day": 4, "global_per_day": 12, "min_fit": 0.75, "lease_seconds": 1800},
   "task_profiles": {
     "architecture": {
       "label": "L1 Core Architecture & Complex Debugging",
