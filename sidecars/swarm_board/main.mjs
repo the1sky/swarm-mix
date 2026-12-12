@@ -1157,6 +1157,7 @@ function getCatalogFingerprint() {
     join(codexHome, 'config.toml'),
     join(claudeHome, 'settings.json'),
     join(stateDir, 'agy_catalog_cache.json'),
+    join(stateDir, 'execution-v2.sqlite'),
     join(PLUGIN_ROOT, 'skills', 'swarm-mix', 'data', 'model_priors.json'),
   ];
   return watched
@@ -1193,7 +1194,7 @@ app.api('/api/capabilities', (data = {}) => {
     if (force) args.push('--refresh-agy');
     const raw = execFileSync('python3', args, {
       encoding: 'utf-8',
-      timeout: 5500,
+      timeout: 18000,
       maxBuffer: 2 * 1024 * 1024,
     });
     const parsed = JSON.parse(raw);

@@ -212,8 +212,22 @@ def get_model_view(codex_home, *, author_family=None, min_context=0, refresh=Fal
     }
 
 
-def get_snapshot(session_root, thread_id=None):
+def get_snapshot(session_root, thread_id=None, host="codex"):
+    if host in ("agy", "claude"):
+        from swarm_dispatch import native_view
+        view=native_view(host)
+        view["generated_at"]=datetime.now(timezone.utc).isoformat()
+        view["history"]=journal.history()
+        group=[entry for entry in view["history"] if entry["host"]==host and entry["attempts"]]
+        sid=thread_id or next((entry["session"] for entry in group if entry["session"]),None)
+        view["execution"]={"thread":sid[:13] if sid else None,"runs":[
+            {"role":run["channel"],"model":run["actual"],"effort":run["effort"],
+             "state":"completed" if run["status"]=="success" else "error",
+             "updated_at":datetime.fromtimestamp(run["finished"],timezone.utc).isoformat()}
+            for entry in group if sid and entry["session"]==sid for run in entry["attempts"]]}
+        return view
     view = get_model_view(session_root.parent)
+    view["host"]="codex"
     view["history"] = journal.history()
     try:
         view["execution"] = read_runs(session_root, thread_id)

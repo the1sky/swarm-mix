@@ -1,4 +1,4 @@
-"""Isolated Antigravity continuations for a single Codex tool chain."""
+"""Isolated Antigravity continuations for one host-controlled tool chain."""
 
 import contextlib
 import hashlib

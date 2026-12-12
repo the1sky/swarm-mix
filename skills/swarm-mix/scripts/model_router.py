@@ -440,7 +440,7 @@ def discover_codex_pool(is_native: bool) -> Dict[str, Any]:
     # Merge fresh server-synced `models_cache.json` first, then `model_catalog_json` fallback
     catalog_candidates: List[Path] = []
     server_cache = chome / "models_cache.json"
-    if server_cache.is_file():
+    if server_cache.is_file() and (is_native or not catalog_path.is_file()):
         catalog_candidates.append(server_cache)
     if catalog_path.is_file() and catalog_path.resolve() != server_cache.resolve():
         catalog_candidates.append(catalog_path)
@@ -458,7 +458,7 @@ def discover_codex_pool(is_native: bool) -> Dict[str, Any]:
                     if item.get("visibility") == "hide":
                         continue
                     slug = str(item.get("slug") or item.get("id") or "").strip()
-                    if not slug or slug in seen_slugs:
+                    if not slug or slug in seen_slugs or (not is_native and slug.startswith("swarm/")):
                         continue
                     seen_slugs.add(slug)
                     efforts = [
@@ -477,7 +477,7 @@ def discover_codex_pool(is_native: bool) -> Dict[str, Any]:
                     # Native dispatch scores each supported effort separately.
                     _, inferred_tier = infer_vendor_and_tier(base_id, prio)
                     target_effs = ["medium", "high"] if inferred_tier in ("l1", "l2") else ["medium"]
-                    if is_native:
+                    if is_native or "low" in efforts:
                         target_effs = efforts
                     for eff in target_effs:
                         if eff not in efforts:
@@ -1083,7 +1083,7 @@ def trial_identity(model):
     return canonicalize_model_id(model.removeprefix("swarm/"))[0]
 
 
-def reserve_trial(task, choices, dispatch_id, params, *, limit=None, now=None):
+def reserve_trial(task, choices, dispatch_id, params, *, limit=None, now=None, host="codex"):
     """Consume at most one slot, after capability, cost, role and catalog filtering."""
     if not dispatch_id or not choices:
         return 0, {"reason": "preview"}
@@ -1098,7 +1098,7 @@ def reserve_trial(task, choices, dispatch_id, params, *, limit=None, now=None):
         global_cap = min(global_cap, max(0, limit))
     if not budget or not global_cap:
         return 0, {"reason": "disabled"}
-    scope = json.dumps([task, effort], separators=(",", ":"))
+    scope = json.dumps([task, effort] if host=="codex" else [host,task,effort], separators=(",", ":"))
     by_key = {}
     for i, o in enumerate(choices):
         key = trial_identity(o["model"])
@@ -1119,7 +1119,8 @@ def reserve_trial(task, choices, dispatch_id, params, *, limit=None, now=None):
                 raise ValueError("Previous choice unavailable. Use a separate retry ID")
             return index, {"reason": "replay", "trial": bool(previous["trial"])}
         known = {trial_identity(row[0]) for row in db.execute(
-            "SELECT DISTINCT actual FROM runs WHERE task=? AND effort=? AND status!='cancelled'", (task,effort))}
+            "SELECT DISTINCT actual,channel FROM runs WHERE task=? AND effort=? AND status!='cancelled'", (task,effort))
+            if channel_host(row[1]) == host}
         for row in db.execute("SELECT model,evidence FROM dispatch_log WHERE scope=? AND trial=1", (scope,)):
             if json.loads(row["evidence"]).get("reserved_until", 0) > now:
                 known.add(trial_identity(row["model"]))
@@ -1147,6 +1148,13 @@ def reserve_trial(task, choices, dispatch_id, params, *, limit=None, now=None):
         return index, explanation
 
 
+def channel_host(channel):
+    for host in ("agy","claude"):
+        if channel=="native:"+host or channel.startswith("native:"+host+":") or channel.startswith(host+":"):
+            return host
+    return "codex"
+
+
 def compute_routing_plan(
     host: str,
     agy_models_json: Optional[str] = None,
@@ -1155,12 +1163,20 @@ def compute_routing_plan(
     refresh_agy: bool = False,
     live_agy=None,
     context=None,
+    cli_execution=False,
+    live_claude=None,
 ) -> Dict[str, Any]:
     resolved_host = detect_current_host(host)
     priors_doc = load_priors()
     if resolved_host == "codex":
         sync_codex()
-    evidence = load_evidence()
+    elif (SCRIPT_DIR/"native_evidence.py").is_file():
+        import sys as _sys
+        if str(SCRIPT_DIR) not in _sys.path:
+            _sys.path.insert(0,str(SCRIPT_DIR))
+        from native_evidence import sync_pending
+        sync_pending(resolved_host)
+    evidence = {key: rows for key,rows in load_evidence().items() if channel_host(key[3])==resolved_host}
     now = time.time()
     native_channel = "native:" + resolved_host
     if resolved_host == "codex":
@@ -1192,13 +1208,14 @@ def compute_routing_plan(
     elif resolved_host == "claude":
         p_claude = discover_claude_pool(is_native=True)
         p_codex = discover_codex_pool(is_native=False)
-        p_agy = discover_agy_pool(None, is_native=False, refresh_agy=refresh_agy)
+        p_agy = discover_agy_pool(agy_models_json, is_native=False, refresh_agy=refresh_agy)
         pools = {"claude": p_claude["source"], "codex": p_codex["source"], "agy_cli": p_agy["source"]}
         raw_candidates.extend(p_claude["models"])
         if p_codex["available"]:
             raw_candidates.extend(p_codex["models"])
         if p_agy["available"]:
-            raw_candidates.extend(m for m in p_agy["models"] if m["base_id"].startswith("gemini-"))
+            raw_candidates.extend(m for m in p_agy["models"] if m["base_id"].startswith(("gemini-","claude-"))
+                                  and "orchestrator" not in m["id"])
     else:  # codex
         p_codex = discover_codex_pool(is_native=True)
         p_claude = discover_claude_pool(is_native=False)
@@ -1216,6 +1233,26 @@ def compute_routing_plan(
             raw_candidates.extend(m for m in p_agy["models"]
                                   if m["base_id"].startswith(("gemini-", "claude-"))
                                   and "orchestrator" not in m["id"])
+
+    if live_agy is not None and resolved_host!="codex":
+        source = "native" if resolved_host=="agy" else "agy-cli"
+        quota = {m["id"]:m.get("quota_pct") for m in raw_candidates if m["channel"]==source}
+        raw_candidates = [m for m in raw_candidates if m["channel"]!=source]
+        raw_candidates.extend({"id":mid, "base_id":canonicalize_model_id(mid)[0],
+                               "effort":canonicalize_model_id(mid)[1],"quota_pct":quota.get(mid),"channel":source}
+                              for mid in sorted(live_agy))
+        pools["agy" if source=="native" else "agy_cli"]="agy_live"
+    if live_claude is not None:
+        source = "native" if resolved_host=="claude" else "claude-cli"
+        raw_candidates = [m for m in raw_candidates if m["channel"]!=source]
+        raw_candidates.extend({"id":f"{slug} ({eff})","base_id":canonicalize_model_id(slug)[0],
+                               "effort":eff,"quota_pct":None,"channel":source}
+                              for slug,eff in live_claude)
+    if cli_execution:
+        for model in raw_candidates:
+            if model["channel"]=="native":
+                model["channel"]={"agy":"agy-cli","claude":"claude-cli","codex":"codex-bridge"}[resolved_host]
+        raw_candidates = [m for m in raw_candidates if not m["id"].startswith("swarm/")]
 
     # Persist & flag newly discovered models outside static `model_priors.json`
     static_cards = priors_doc.get("models") or {}
@@ -1329,6 +1366,10 @@ def compute_routing_plan(
                 continue
             slug = PAREN_EFFORT_RE.sub("", m["id"])
             channel = execution_channel(native_channel[7:], slug) if m["channel"] == "native" else m["channel"]
+            if m["channel"]!="native" and resolved_host!="codex":
+                channel = resolved_host+":"+m["channel"]
+            if m["channel"]=="claude-cli" or channel=="native:claude":
+                slug=m["base_id"]
             stats = adjustments(evidence.get((task_key, slug, m["effort"], channel), []), cfg, now)
             if stats["cooling"]:
                 continue
@@ -1344,7 +1385,7 @@ def compute_routing_plan(
             }
             components = {d: round(w[d] * max(0, min(1, value)), 7) for d,value in metrics.items()}
             score = round(sum(components.values()), 6)
-            detail = {"id": m["id"], "channel": m["channel"], "score": score,
+            detail = {"id": m["id"], "channel": m["channel"], "score": score, "identity":slug,
                       "normalized": {k:max(0,min(1,v)) for k,v in metrics.items()},
                       "raw": {k:stats[k] for k in ("successes","positive","confidence","elapsed_mean","cost_mean")},
                       "fit_adjustments": {"tier":tier_pen,"effort":.03 if m["effort"] == pref_eff else 0,
@@ -1455,6 +1496,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             ingest_rollout(paths[0], ns.task, ns.dispatch_id)
         else:
             sync_codex()
+            if (SCRIPT_DIR/"native_evidence.py").is_file():
+                if str(SCRIPT_DIR) not in sys.path:
+                    sys.path.insert(0,str(SCRIPT_DIR))
+                from native_evidence import sync_pending
+                for host in ("agy","claude"):
+                    sync_pending(host)
         with evidence_db() as db:
             print(json.dumps([dict(r) for r in db.execute(
                 "SELECT run_id,task,actual,effort,channel,status,elapsed,planned,retry_of,verdict FROM runs "

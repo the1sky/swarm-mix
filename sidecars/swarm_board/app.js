@@ -627,9 +627,13 @@
         return `<article class="route-card">
           <div class="route-head">
             <span class="route-task">${esc(r.label || r.task)}</span>
-            <span class="route-score">${Number(r.match_score || 0).toFixed(2)}</span>
+            <span class="route-score">${esc(String(r.match_score ?? '—'))}</span>
           </div>
           <div class="route-model">${esc(r.recommended_model)}</div>
+          <div class="route-meta">${Object.entries(r.evidence?.policy?.weights||{}).map(([k,v])=>
+            `<span>${esc(k)} ${(100*Number(v)).toFixed(1)}%</span>`).join('')}</div>
+          <div class="route-meta"><span>${Number(r.evidence?.samples||0)} runs · ${Number(r.evidence?.assessed||0)} verified</span>
+            <span>${esc(r.evidence?.execution_channel||r.channel)}</span></div>
           <div class="route-meta">
             <span class="chan-badge" data-bridge="${isBridge}">${esc(r.channel)}</span>
             <span class="cost-badge" data-cost="${esc(cTier)}" title="Relative cost tier (${esc(cTier)})">${esc(cTier)}</span>
@@ -661,22 +665,10 @@
       const supBadge = m.superseded_by
         ? `<span class="superseded-badge" title="Superseded by ${esc(m.superseded_by)}">→ ${esc(m.superseded_by)}</span>`
         : '';
-      const emp = m.empirical || {};
-      const hasEmp =
-        (emp.author_tasks || 0) > 0 ||
-        (emp.verifier_reviews || 0) > 0 ||
-        (emp.inherited_verify_shift || 0) > 0 ||
-        (emp.inherited_author_shift || 0) > 0;
-      const shiftVal =
-        (emp.author_shift || 0) +
-        (emp.verify_shift || 0) +
-        (emp.inherited_author_shift || 0) +
-        (emp.inherited_verify_shift || 0);
-      const isWarm = !emp.author_tasks && !emp.verifier_reviews && shiftVal !== 0;
-      const shiftStr =
-        shiftVal !== 0
-          ? `<span class="emp-shift">${isWarm ? 'Warm-start Δ ' : 'Bayesian Δ '}${shiftVal > 0 ? '+' : ''}${shiftVal.toFixed(3)}</span>`
-          : '';
+      const evidence = Object.values(cap.rankings || {}).flat()
+        .filter(entry=>entry.id===m.id && entry.channel===m.channel);
+      const runs = evidence.reduce((sum,r)=>sum+r.samples,0);
+      const verified = evidence.reduce((sum,r)=>sum+r.assessed,0);
       return `<article class="member-card${m.superseded_by ? ' is-superseded' : ''}" role="listitem" data-tier="${esc(t)}">
         <div class="member-top">
           <span class="tier-dot" data-tier="${esc(t)}"></span>
@@ -703,15 +695,7 @@
             .join('')}
         </div>
         ${
-          hasEmp
-            ? `<div class="emp-row">
-                <span>L3 Empirical:</span>
-                <span>Author pass ${emp.author_first_pass || 0}/${emp.author_tasks || 0}</span>
-                <span>·</span>
-                <span>Verify catches ${emp.verifier_bug_catches || 0}/${emp.verifier_reviews || 0}</span>
-                ${shiftStr}
-              </div>`
-            : ''
+          runs ? `<div class="emp-row"><span>${runs} runs · ${verified} verified</span></div>` : ''
         }
       </article>`;
     };

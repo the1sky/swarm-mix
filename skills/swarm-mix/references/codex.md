@@ -47,25 +47,8 @@
 
 macOS 上推理子进程额外限制读取 Antigravity 的全局和插件 MCP 定义，以免重复连接。任务卡授权的 MCP 调用仍由 Codex 执行。需要诊断时，启动网关前设置 `SWARM_MIX_FRESH_PROCESS=1` 可关闭进程复用，`SWARM_MIX_LOAD_AGY_MCP=1` 可恢复加载外部 MCP 定义。两个开关互相独立。现有用户级网关使用自身进程环境。
 
-## 2. 跨家族独立互审协议（GPT 编码 → Claude 审查）
+## 2. 跨家族独立互审
 
-完成非琐碎代码改动（多文件修改、复杂逻辑或高回归风险）后，执行只读非交互调用让 **Claude Opus** 独立审阅改动：
+完成需要独立验收的改动时，传入实际作者家族。已有项目或用户指定模型时优先按其要求办理。默认 medium，涉及并发、状态机、架构或鉴权的高风险改动使用 high。自包含材料通过 `swarm-dispatch --host codex --task cross_verify --author-family 实际家族 --run` 从标准输入执行。需要读取项目文件时使用原生预检和指定范围，不能用没有收到代码的文本任务判定通过。
 
-- **默认日常审查（`--effort medium`）**：
-  ```bash
-  git diff HEAD | env -u CLAUDECODE claude -p \
-    --model opus --effort medium --fallback-model sonnet \
-    --tools Read,Grep,Glob --permission-prompts none \
-    "审查 stdin 中的 git diff（必要时只读查看关联源码核对上下文），仅输出可证实的逻辑缺陷、边界遗漏或回归风险（附文件:行号与触发条件）；若无实质缺陷直说 LGTM。"
-  ```
-  *(注：若存在未追踪新文件，先将其与 `git diff HEAD` 一并传入 stdin 或在提示词中列出新文件路径供 `Read` 读取。)*
-
-- **高危场景升 `high`**：
-  涉及**并发/异步竞态与状态机、跨模块核心架构契约变更、安全鉴权与边界审计**（或常规修复两轮仍未收敛）时，将 `--effort medium` 改为 `--effort high`。
-
-- **配额 / 认证兜底**：
-  - `--fallback-model sonnet` 已原生兜底 Opus 过载或限流；
-  - 若本机未装 `claude` 或返回 `OAuth session expired` 等认证错误，不反复重试、不自行提取凭据：若 `gemini` CLI 可用可回退只读审查，否则由独立上下文 L2 子代理执行只读复核，并在交付末尾用一行提示用户执行 `claude` 刷新登录态。
-
-## 3. 验收闭环纪律
-- 跨家族审查返回的意见视为**待核验证据**：主模型核对真实代码与单测结果后采纳有效项修复，剔除脱离上下文的误报，不盲从也不自评全对。
+保留每次执行 ID、模型与通道。发现登录过期时不提取凭据，不反复重试。明确点名模型不可用时报告限制；允许回退时用新的派单 ID 和 --retry-of 关联失败记录。主会话逐项核对意见，不直接采信未经验证的审查结论。没有可用跨家族通道时不得把同族复核标记为独立验收。

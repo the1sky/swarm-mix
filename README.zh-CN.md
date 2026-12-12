@@ -67,15 +67,24 @@ npx skills add https://github.com/the1sky/swarm-mix --skill swarm-mix -g
 
 ---
 
-## 三端默认角色矩阵
+## 2.4.0 三端统一派单
 
-| 层级 | Google Antigravity (`swarm`) | Claude Code (`Agent`) | OpenAI Codex (`spawn_agent` + CLI) |
-| :--- | :--- | :--- | :--- |
-| **L1 核心攻坚** | 继承主会话模型 *(轻量主会话升 `Carbon High`)* | 主会话模型 / `Opus (High)` | 主会话默认主模型（`High`） |
-| **L2 常规编码** | 按任务与可用模型动态排序 | `std-author` → `Sonnet (Medium)` | 匹配的编码角色或动态指定 worker 模型（medium） |
-| **跨家族互审** | Gemini ↔ `Opus 5.5` / `Carbon` *(支持可选本机 `Codex` GPT 桥接)* | `cross-verifier` → `codex exec review` *(`Medium` / `High`)* | `claude -p --model opus` *(`medium` / `high`，回退 `sonnet`)* |
-| **L3 轻量与按需守护** | `Gemini 4 Hydrogen (Medium)` *(`monitor` 默认关闭，仅超长任务按需开启)* | `fast-scout` → `Haiku (Medium)` | `fast-scout`（`Low`） |
+从源码目录运行 `./install.sh` 同步已检测的宿主，再用 `./install.sh --check` 检查版本与脚本一致性。安装器先备份被替换的内容，保留已有角色文件。全局命令链接到源码目录，保留该目录。已安装本机网关时可加 `--desktop-runtime` 同步网关副本，空闲时重启服务。安装器不切换默认提供方。
 
+| 宿主 | 原生载体 | 执行证据 |
+| --- | --- | --- |
+| Antigravity | Swarm Worker 或 CLI 子智能体 | 父会话、指定名称和实际子会话记录 |
+| Claude Code | 显式型号和档位的 Agent | 父会话与带派单标记的子代理 JSONL |
+| Codex | 命名角色或动态指定模型 | 子会话、执行轮次和工具结果 |
+
+```bash
+swarm-dispatch --host agy --task frontend_ui
+swarm-dispatch --host claude --task backend_refactor
+swarm-dispatch --host codex --task scout_daemon
+swarm-models --host claude
+```
+
+上面三个查询仅预览。正式派单传 --dispatch-id 和 --session-id，并按技能中的宿主细则使用 task_name 和任务标记。低风险探索在满足权限、档位和预算后运行。自包含文本可通过 --run 从标准输入执行，只允许选择已授权的通道。--host 代表发起方策略，不能单独证明该宿主已登录或创建了原生代理。实际执行通道和最终模型以回读为准。未知档位不猜测，未验收不记质量。
 ## Token 消耗审计（`Swarm Mix` 侧边栏面板 & `swarm-tokens`）
 
 - **动态路由**结合模型目录、能力先验和按任务归集的执行记录。只有与具体执行、产物关联的确认结论才影响质量分。参见 [Codex 混合会话与归因说明](skills/swarm-mix/references/codex.md)。
@@ -94,8 +103,7 @@ swarm-tokens --host agy -m     # 输出 Markdown 表格（支持 --json 导出�
 
 - **口头指令优先**：对话中显式点名模型时，优先级始终高于本规则。
 - **Antigravity 前置项**：新装客户端需确认已在插件面板开启官方内置 **Swarm** 插件。
-- **自动兜底**：自动适配账号已灰度型号；配额归 `0%` 时跨桶切换；未安装对端 CLI 时自动降级为独立上下文同系审查并注明。
-
+- **跨家族复核**要求与实际作者不同家族。无可用通道时明确报告独立复核未完成。
 ## License
 
 [MIT](./LICENSE)

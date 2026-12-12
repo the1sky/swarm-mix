@@ -10,7 +10,7 @@ import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs
 from uuid import UUID
 
 from models_data import get_snapshot
@@ -21,7 +21,6 @@ HERE = Path(__file__).resolve().parent
 STATIC = {
     "": ("index.html", "text/html; charset=utf-8"),
     "app.js": ("app.js", "text/javascript; charset=utf-8"),
-    "history.js": ("history.js", "text/javascript; charset=utf-8"),
     "history.js": ("history.js", "text/javascript; charset=utf-8"),
     "styles.css": ("styles.css", "text/css; charset=utf-8"),
 }
@@ -35,14 +34,15 @@ class ModelsServer(ThreadingHTTPServer):
         self.last_request = time.monotonic()
         self.session_root = session_root
         self.thread_id = thread_id
+        self.initial_host = "codex"
         self.snapshot = None
         self.snapshot_at = 0
         self.snapshot_lock = threading.Lock()
 
-    def models(self):
+    def models(self, host="codex"):
         with self.snapshot_lock:
-            if time.monotonic() - self.snapshot_at > 3 or self.snapshot is None:
-                self.snapshot = get_snapshot(self.session_root, self.thread_id)
+            if time.monotonic() - self.snapshot_at > 3 or self.snapshot is None or self.snapshot["host"]!=host:
+                self.snapshot = get_snapshot(self.session_root, self.thread_id if host==self.initial_host else None,host)
                 self.snapshot_at = time.monotonic()
             return json.dumps(self.snapshot, ensure_ascii=False).encode()
 
@@ -56,7 +56,10 @@ class ModelsHandler(BaseHTTPRequestHandler):
         self.server.last_request = time.monotonic()
         route = path[len(self.server.prefix):]
         if route == "api/models":
-            self.write_response(self.server.models(), "application/json; charset=utf-8")
+            host=parse_qs(urlsplit(self.path).query).get("host",[self.server.initial_host])[0]
+            if host not in ("codex","agy","claude"):
+                return self.send_error(400)
+            self.write_response(self.server.models(host), "application/json; charset=utf-8")
         elif route.startswith("api/decision/"):
             from urllib.parse import unquote
             snap = read_snapshot(unquote(route[13:]))
@@ -85,12 +88,14 @@ class ModelsHandler(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--thread", type=UUID, help="Codex conversation ID. Auto-select recent when omitted.")
+    parser.add_argument("--host", choices=("codex","agy","claude"), default="codex")
     args = parser.parse_args()
     codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     # Codex replaces its versioned plugin cache during reinstall. Keep subprocesses in a stable directory.
     os.chdir(Path.home())
     with ModelsServer(codex_home / "sessions", str(args.thread) if args.thread else None) as server:
-        print(f"http://{server.host}{server.prefix}", flush=True)
+        server.initial_host=args.host
+        print(f"http://{server.host}{server.prefix}?host={args.host}", flush=True)
         server.timeout = 2
         try:
             while time.monotonic() - server.last_request < 900:

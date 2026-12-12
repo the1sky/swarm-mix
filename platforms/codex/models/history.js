@@ -14,6 +14,7 @@ const dispatchPanel = (() => {
   const status = {success:"调用成功",timeout:"超时",auth:"认证失败",error:"调用失败",cancelled:"已取消"};
   const quality = {first_pass:"首次通过",reworked:"已返工",confirmed_clean:"确认无缺陷",confirmed_defect:"缺陷已核实",false_positive:"误报",missed_defect:"漏报"};
   const task = t => taskNames[t] || t;
+  const hostName = id => ({codex:"Codex",agy:"Antigravity",claude:"Claude Code"})[id]||"Codex";
   const number = (v,n=4) => Number.isFinite(v) ? String(Number(v.toFixed(n))) : "—";
   const pct = v => Number.isFinite(v) ? (100*v).toFixed(1)+"%" : "—";
   const date = v => new Date(v*1000);
@@ -51,7 +52,7 @@ const dispatchPanel = (() => {
                  make("code",r.actual+" · "+r.effort),make("span",r.elapsed==null?"耗时未知":number(r.elapsed,3)+" 秒"));
       box.append(row, line([r.channel, r.tokens==null?"Token 未采集":r.tokens.toLocaleString()+" tokens",
         r.cost==null?"费用未知":"$"+number(r.cost,6),quality[r.verdict]||"质量未确认"].join("  ·  ")));
-      if (r.planned && r.planned!==r.actual) box.append(line("原计划 "+r.planned+"，实际执行 "+r.actual,"warning"));
+      if (r.planned && r.planned!==r.actual) box.append(line("计划与实派不同 · "+r.planned+" → "+r.actual,"warning"));
       const inWindow=Date.now()/1000-r.finished<180*86400 && r.status!=="cancelled";
       const note=r.task==="transport_smoke"?"仅计入连通性测试，不参与业务任务排名":
         !inWindow?"不在当前统计窗口内":r.verdict?"可靠性与已确认质量可用于后续同类评分":
@@ -170,7 +171,7 @@ const dispatchPanel = (() => {
     const runner=s.rows.find(r=>r.rank && r!==selected);
     const basis={pinned:"明确指定",trial:"新模型试用",constrained:"约束筛选后排名第一",ranked:"综合评分第一"};
     const heading=make("div",null,"decision-head");
-    heading.append(make("span",entry?"历史快照":"实时预检","tag"),make("span",task(s.task)),make("span",s.external?"外部文本调用":s.scoped_tools?"Codex 原生 · 限定工具":"Codex 原生"));
+    heading.append(make("span",entry?"历史快照":"实时预检","tag"),make("span",task(s.task)),make("span",hostName(s.host)+(s.external?" · CLI 调用":s.scoped_tools?" · 限定工具":" · 原生派单")));
     block.append(heading,make("h3",s.selected||"无合格模型","chosen-name"));
     if(selected){
       block.append(line([basis[s.basis],selected.channel,"得分 "+selected.score, s.recommended!==s.selected?"路由首选 "+s.recommended:null].filter(Boolean).join("  ·  "),"reason"));
@@ -216,21 +217,22 @@ const dispatchPanel = (() => {
   }
   function filter(){
     const session=$("session-filter").value, target=$("task-filter").value, day=$("day-filter").value;
-    const rows=data.history.filter(x=>(!session||(x.session||"unknown")===session)&&(!target||x.task===target)&&(!day||localDay(x.created)===day));
+    const host=$("host-filter").value;
+    const rows=data.history.filter(x=>(!host||x.host===host)&&(!session||(x.session||"unknown")===session)&&(!target||x.task===target)&&(!day||localDay(x.created)===day));
     $("history-count").textContent=rows.length+" / "+data.history.length+" 条记录";
-    choose($("decision-filter"),rows.map(x=>[x.id,[stamp(x.created),task(x.task),x.model,x.trial?"试用":null,x.legacy?"未采集快照":null].filter(Boolean).join(" · ")]));
+    choose($("decision-filter"),rows.map(x=>[x.id,[stamp(x.created),hostName(x.host),task(x.task),x.model,x.trial?"试用":null,x.legacy?"未采集快照":null].filter(Boolean).join(" · ")]));
     return show();
   }
   function reset(){
-    for(const f of ["session-filter","task-filter","day-filter"]) $(f).value="";
+    for(const f of ["host-filter","session-filter","task-filter","day-filter"]) $(f).value="";
     return filter();
   }
   function preview(){
-    const p=data.previews[$("preview-filter").value];if(!p)return;
+    const p=data.previews[$("preview-filter").value];if(!p){lastPreview="";$("preview-view").replaceChildren(line("未找到可用的原生派单通道。"));return;}
     const key=JSON.stringify(p);
     if(key!==lastPreview){render($("preview-view"),null,p);lastPreview=key;}
   }
-  for(const f of ["session-filter","task-filter","day-filter"]) $(f).onchange=filter;
+  for(const f of ["host-filter","session-filter","task-filter","day-filter"]) $(f).onchange=filter;
   $("clear-filter").onclick=reset;$("decision-filter").onchange=show;$("preview-filter").onchange=preview;
   return {async update(next){
     const initial=!data;

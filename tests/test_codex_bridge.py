@@ -119,6 +119,8 @@ class TestCodexBridgeFastPath(unittest.TestCase):
             new_bin.write_text("#!/bin/sh\necho 'codex-cli 0.171.0-alpha.13.2'\n", encoding="utf-8")
             old_bin.chmod(0o755)
             new_bin.chmod(0o755)
+            self.assertEqual(cb._parse_codex_semver(str(old_bin)), (0,157,1))
+            self.assertEqual(cb._parse_codex_semver(str(new_bin)), (0,171,0))
 
             oc_dir = Path(tmp) / ".opencodex"
             oc_dir.mkdir()

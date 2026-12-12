@@ -40,12 +40,12 @@ function catalogBadge(model, channel, catalogById, available) {
   }
   if (!available) return badge("目录未知", "warn");
   const entry = catalogById.get(model.id);
-  if (!entry) return badge("Codex 目录未收录", "warn");
+  if (!entry) return badge("宿主目录未收录", "warn");
   if (entry.hidden) return badge("目录收录 · 隐藏", "warn");
   if (model.effort && entry.efforts.length && !entry.efforts.includes(model.effort)) {
     return badge("目录收录 · 档位未列出", "warn");
   }
-  return badge("Codex 目录收录", "good");
+  return badge("宿主目录收录", "good");
 }
 
 function evidenceLine(candidate) {
@@ -112,9 +112,9 @@ function routeRow(title, route, candidate, catalogById, data, dispatch) {
   }
   if (dispatch) {
     const preflight = el("p", "派单预检 ", "dispatch-line");
-    if (dispatch.agent_type) {
-      preflight.append(el("code", `${dispatch.agent_type} · ${dispatch.model} (${dispatch.effort})`));
-      const checks = [DISPATCH_BASIS[dispatch.basis]];
+    if (dispatch.agent_type || dispatch.carrier) {
+      preflight.append(el("code", `${dispatch.agent_type || dispatch.carrier} · ${dispatch.model} (${dispatch.effort})`));
+      const checks = [DISPATCH_BASIS[dispatch.basis] || "宿主候选排序"];
       if (dispatch.transport === "agy-cli") checks.push("Antigravity · 纯文本");
       if (dispatch.override) checks.push("动态指定模型");
       if (dispatch.catalog_status === "unknown") checks.push("目录未知");
@@ -195,14 +195,14 @@ function renderRuns(data) {
 function renderCatalog(data) {
   const list = byId("catalog-list");
   list.replaceChildren();
-  byId("catalog-summary").textContent = data.catalog_available ? `model/list · ${data.catalog.length} 个模型` : "目录暂不可用";
+  byId("catalog-summary").textContent = data.catalog_available ? `${data.host==="codex"?"model/list":"候选画像，非登录证明"} · ${data.catalog.length} 项` : "目录暂不可用";
   if (!data.catalog_available) {
-    list.append(empty("可刷新重试 Codex 模型目录。"));
+    list.append(empty("可刷新重试宿主模型目录。"));
     return;
   }
   const search = byId("model-search").value.toLowerCase().trim();
   const models = data.catalog.filter(model => `${model.id} ${model.display_name || ""}`.toLowerCase().includes(search));
-  if (!models.length) list.append(empty(search ? "没有匹配的模型。" : "Codex 目录当前为空。"));
+  if (!models.length) list.append(empty(search ? "没有匹配的模型。" : "宿主目录当前为空。"));
   for (const model of models) {
     const row = el("article", "", "catalog-row");
     const name = el("div", "", "catalog-name");
@@ -221,7 +221,8 @@ async function refresh() {
   byId("refresh").disabled = true;
   byId("refresh").textContent = "读取中…";
   try {
-    const response = await fetch("api/models", { cache: "no-store" });
+    byId("active-host").disabled=true;
+    const response = await fetch("api/models?host="+byId("active-host").value, { cache: "no-store" });
     if (!response.ok) throw new Error("HTTP error");
     snapshot = await response.json();
     renderRoutes(snapshot, new Map(snapshot.catalog.map(model => [model.id, model])));
@@ -237,12 +238,15 @@ async function refresh() {
     byId("notice").textContent = snapshot ? "刷新失败，页面保留上次读取的数据。" : "无法读取 Models 数据，请刷新重试。";
   } finally {
     refreshing = false;
+    byId("active-host").disabled=false;
     byId("refresh").disabled = false;
     byId("refresh").textContent = "刷新数据";
   }
 }
 
 byId("refresh").addEventListener("click", refresh);
+byId("active-host").value=new URLSearchParams(location.search).get("host")||"codex";
+byId("active-host").onchange=refresh;
 byId("model-search").addEventListener("input", () => { if (snapshot) renderCatalog(snapshot); });
 setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 45000);
 refresh();

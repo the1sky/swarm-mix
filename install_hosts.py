@@ -1,0 +1,262 @@
+"""Install managed Swarm Mix copies. Other host configuration and credentials stay untouched."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parent
+HOME = Path.home()
+SKILL = Path("skills/swarm-mix")
+SCRIPTS = SKILL / "scripts"
+MODELS = Path("platforms/codex/models")
+VERSION = json.loads((ROOT / "plugin.json").read_text())["version"]
+BACKUP = HOME / ".local/state/swarm-mix/backups" / (time.strftime("%Y%m%d-%H%M%S") + "-" + str(os.getpid()))
+CLI = HOME / ".local/bin"
+MANIFESTS = [
+    "plugin.json",
+    ".claude-plugin/plugin.json",
+    ".codex-plugin/plugin.json",
+    "sidecars/swarm_board/package.json",
+]
+PLUGIN = "swarm-mix@swarm-mix-local"
+
+
+def manifest_check():
+    versions = {json.loads((ROOT / name).read_text())["version"] for name in MANIFESTS}
+    versions.add(
+        json.loads((ROOT / ".claude-plugin/marketplace.json").read_text())["plugins"][0]["version"]
+    )
+    if versions != {VERSION}:
+        raise ValueError("Version drift in plugin manifests")
+
+
+def files():
+    for name in (
+        "LICENSE",
+        "README.md",
+        "README.zh-CN.md",
+        "plugin.json",
+        "install.sh",
+        "install_hosts.py",
+    ):
+        yield Path(name)
+    for name in ("assets", "skills", "platforms", "rules", "sidecars", ".codex-plugin", ".claude-plugin"):
+        for path in (ROOT / name).rglob("*"):
+            if (
+                path.is_file()
+                and not path.is_symlink()
+                and not set(path.parts) & {"__pycache__", "node_modules", ".git"}
+                and path.suffix not in (".pyc", ".pyo")
+                and path.name != ".DS_Store"
+            ):
+                yield path.relative_to(ROOT)
+
+
+def same(a, b):
+    return b.is_file() and a.read_bytes() == b.read_bytes()
+
+
+def save(dest):
+    if not dest.exists() and not dest.is_symlink():
+        return None
+    out = BACKUP / dest.relative_to(HOME)
+    out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if out.exists() or out.is_symlink():
+        raise RuntimeError("Backup already exists")
+    os.replace(dest, out)
+    return out
+
+
+def replace(src, dest, link=False, package=False):
+    if dest.resolve() == src.resolve():
+        return
+    if dest.is_dir() and not dest.is_symlink() and (dest / ".git").exists():
+        status = subprocess.check_output(["git", "-C", str(dest), "status", "--porcelain"], text=True)
+        if status:
+            raise RuntimeError(f"Preserving modified checkout: {dest}")
+    if not link and not dest.is_symlink():
+        if not src.is_dir() and same(src, dest):
+            return
+        if package and all(same(ROOT / f, dest / f) for f in files()):
+            return
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".swarm-stage-") as tmp:
+        stage = Path(tmp) / "new"
+        if link:
+            stage.symlink_to(src)
+        elif package:
+            for f in files():
+                (stage / f).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / f, stage / f)
+        elif src.is_dir():
+            shutil.copytree(src, stage, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git"))
+        else:
+            shutil.copy2(src, stage)
+        prev = save(dest)
+        try:
+            os.replace(stage, dest)
+        except OSError:
+            if prev:
+                os.replace(prev, dest)
+            raise
+
+
+def quiet(args):
+    try:
+        proc = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=75)
+        return proc.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def verify(label, target):
+    required = [
+        f for f in files() if f.parts[0] in ("skills", "platforms", "sidecars") or str(f) in MANIFESTS
+    ]
+    drift = [str(f) for f in required if not same(ROOT / f, target / f)]
+    if drift:
+        raise RuntimeError(f"{label} installation differs from source: {drift[:4]}")
+    print(
+        label,
+        VERSION,
+        hashlib.sha256((target / SCRIPTS / "model_router.py").read_bytes()).hexdigest()[:12],
+        flush=True,
+    )
+
+
+SCRIPTS_FILES = [p.relative_to(ROOT) for p in (ROOT / SCRIPTS).glob("*.py")]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--link", action="store_true")
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--host", action="append", choices=["agy", "claude", "codex"])
+    parser.add_argument(
+        "--skip-marketplaces",
+        action="store_true",
+        help="Install standalone skills without changing registered plugin versions",
+    )
+    parser.add_argument(
+        "--desktop-runtime",
+        action="store_true",
+        help="Refresh a previously installed user gateway; never activate a new provider",
+    )
+    args = parser.parse_args()
+    manifest_check()
+    hosts = args.host or [
+        h
+        for h, d, cmd in (
+            ("agy", ".gemini", "agy"),
+            ("claude", ".claude", "claude"),
+            ("codex", ".codex", "codex"),
+        )
+        if (HOME / d).is_dir() or shutil.which(cmd)
+    ]
+    agy = HOME / ".gemini/config/plugins/swarm-mix"
+    if not args.check:
+        BACKUP.mkdir(mode=0o700, parents=True, exist_ok=False)
+        print("Backup:", BACKUP, flush=True)
+        for name, src in {
+            "swarm-router": SCRIPTS / "model_router.py",
+            "swarm-tokens": SCRIPTS / "swarm_tokens.py",
+            "swarm-dispatch": SCRIPTS / "swarm_dispatch.py",
+            "swarm-models": MODELS / "serve.py",
+            "swarm-codex": MODELS / "mixed.py",
+        }.items():
+            replace(ROOT / src, CLI / name, link=True)
+    if "agy" in hosts:
+        if not args.check:
+            replace(ROOT, agy, args.link, package=True)
+        verify("Antigravity", agy)
+    for host in ("claude", "codex"):
+        if host not in hosts:
+            continue
+        home = HOME / ("." + host)
+        dst = home / SKILL
+        if not args.check:
+            if not (dst.is_symlink() and dst.resolve() == (agy / SKILL).resolve() and "agy" in hosts):
+                replace(ROOT / SKILL, dst, args.link)
+            for role in (ROOT / "platforms" / host / "agents").glob("*"):
+                target = home / "agents" / role.name
+                if not target.exists() and not target.is_symlink():
+                    replace(role, target, args.link)
+        if not all(
+            same(ROOT / f, home / f)
+            for f in [*SCRIPTS_FILES, SKILL / "SKILL.md", SKILL / "data/model_priors.json"]
+        ):
+            raise RuntimeError(f"{host} standalone skill is stale")
+        print(host, "standalone skill", VERSION, flush=True)
+        if args.skip_marketplaces or not shutil.which(host):
+            continue
+        if not args.check:
+            if host == "claude":
+                registry = home / "plugins/known_marketplaces.json"
+                known = json.loads(registry.read_text()) if registry.exists() else {}
+                if "swarm-mix-local" not in known:
+                    if not quiet(["claude", "plugin", "marketplace", "add", str(ROOT)]):
+                        raise RuntimeError("Claude local marketplace registration failed")
+                if not quiet(["claude", "plugin", "update", PLUGIN, "--scope", "user", "--json"]):
+                    if not quiet(["claude", "plugin", "install", PLUGIN, "--scope", "user"]):
+                        raise RuntimeError("Claude plugin update failed")
+            else:
+                app = Path(
+                    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+                )
+                codex = str(app) if app.exists() else "codex"
+                if (
+                    not (home / "config.toml").exists()
+                    or "[marketplaces.swarm-mix-local]" not in (home / "config.toml").read_text()
+                ):
+                    if not quiet([codex, "plugin", "marketplace", "add", str(ROOT)]):
+                        raise RuntimeError("Codex local marketplace registration failed")
+                if not quiet([codex, "plugin", "add", PLUGIN, "--json"]):
+                    raise RuntimeError("Codex local plugin update failed")
+        cache = home / "plugins/cache/swarm-mix-local/swarm-mix" / VERSION
+        if host == "claude":
+            registry = json.loads((home / "plugins/installed_plugins.json").read_text())
+            installs = registry["plugins"].get(PLUGIN, [])
+            if not any(
+                x.get("scope") == "user"
+                and x.get("version") == VERSION
+                and Path(x["installPath"]).resolve() == cache.resolve()
+                for x in installs
+            ):
+                raise RuntimeError("Claude still points to a different release")
+        if not args.check and cache.is_dir() and (cache / "plugin.json").is_file():
+            # Plugin managers may reuse the same release directory. Refresh managed
+            # package files only, preserving existing files in the installation backup.
+            if cache.is_symlink() or cache.resolve() != cache:
+                raise RuntimeError("Unexpected plugin cache symlink")
+            for file in files():
+                if not same(ROOT / file, cache / file):
+                    if (cache / file).resolve() != cache / file:
+                        raise RuntimeError("Unexpected managed file symlink")
+                    replace(ROOT / file, cache / file)
+        verify(host + " plugin", cache)
+    if args.desktop_runtime:
+        dest = HOME / ".codex/providers/swarm-mix/runtime"
+        if not (dest / MODELS / "desktop.py").is_file():
+            raise RuntimeError("No existing desktop runtime; not activating one")
+        if not args.check:
+            replace(ROOT, dest, False, package=True)
+        verify("desktop disk copy", dest)
+        if not args.check:
+            print("Restart the user gateway when idle to load the refreshed runtime")
+    if not args.check:
+        print("Host processes may need a plugin reload. No credentials or provider settings changed.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        print("Installation incomplete:", exc, file=sys.stderr)
+        sys.exit(2)

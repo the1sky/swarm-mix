@@ -13,10 +13,11 @@
   <main class="layout">
     <header class="top">
       <div>
-        <p class="brand"><span class="signal" aria-hidden="true"></span> Swarm Mix <span class="brand-divider">/</span> Codex</p>
+        <p class="brand"><span class="signal" aria-hidden="true"></span> Swarm Mix <span class="brand-divider">/</span> 2.4.0</p>
         <h1>Models</h1>
       </div>
-      <button type="button" id="refresh">刷新数据</button>
+      <div class="host-controls"><label>预检宿主<select id="active-host"><option value="codex">Codex</option><option value="agy">Antigravity</option><option value="claude">Claude Code</option></select></label>
+      <button type="button" id="refresh">刷新数据</button></div>
     </header>
     <nav aria-label="面板视图">
       <a href="#history">派单回放</a><a href="#routes">实时预检</a><a href="#runs">会话实单</a><a href="#catalog">模型目录</a>
@@ -26,6 +27,7 @@
     <section id="history">
       <header class="section-header"><h2>派单回放</h2><span class="section-meta" id="history-count"></span></header>
       <div class="filters">
+        <label>派单宿主<select id="host-filter"><option value="">全部宿主</option><option value="codex">Codex</option><option value="agy">Antigravity</option><option value="claude">Claude Code</option></select></label>
         <label>会话<select id="session-filter"></select></label>
         <label>任务<select id="task-filter"></select></label>
         <label>执行日期<input type="date" id="day-filter"></label>
@@ -48,14 +50,14 @@
     </section>
 
     <section id="catalog" hidden aria-labelledby="catalog-heading">
-      <header class="section-header"><h2 id="catalog-heading">Codex 模型目录</h2><span class="section-meta" id="catalog-summary"></span></header>
+      <header class="section-header"><h2 id="catalog-heading">宿主模型目录</h2><span class="section-meta" id="catalog-summary"></span></header>
       <div class="catalog-controls">
         <label class="search-label" for="model-search">筛选模型</label>
         <input id="model-search" type="search" placeholder="输入模型 ID 或名称" autocomplete="off">
       </div>
       <div id="catalog-list" class="catalog"></div>
     </section>
-    <footer><span>记录来自本机 Codex 会话</span><time id="checked-at"></time></footer>
+    <footer><span>本机派单与已关联执行记录</span><time id="checked-at"></time></footer>
   </main>
 </body>
 </html>

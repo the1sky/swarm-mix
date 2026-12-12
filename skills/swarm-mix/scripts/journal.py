@@ -3,11 +3,12 @@ import json
 import os
 import re
 import time
-from model_router import evidence_db, PAREN_EFFORT_RE, trial_identity, adjustments, load_priors
+from model_router import evidence_db, PAREN_EFFORT_RE, trial_identity, adjustments, load_priors, channel_host
 
 
 def snapshot(plan, task, selected, eligible, *, external=False, catalog=None, family=None,
-             model=None, text_only=False, scoped_tools=False, exclude=(), effort=None, min_context=0, context=None, retry_of=None):
+             model=None, text_only=False, scoped_tools=False, exclude=(), effort=None, min_context=0, context=None, retry_of=None,
+             channel_filter=None, exclusions=None):
     key = "scout_daemon" if task == "monitor" else task
     profile = plan["task_profiles"][key]
     context = context or {}
@@ -20,14 +21,14 @@ def snapshot(plan, task, selected, eligible, *, external=False, catalog=None, fa
         mid, channel = m["id"],m["channel"]
         slug = PAREN_EFFORT_RE.sub("",mid)
         score = scores.get((channel,mid))
-        why = []
+        why = list((exclusions or {}).get(mid,[]))
         if not m["available"]:
             why.append("通道冷却" if m.get("unavailable_reason") else "额度耗尽")
         if min_context > m["context_window"]:
             why.append("上下文不足")
         if context.get("max_cost_units") is not None and m["cost_units"] > context["max_cost_units"]:
             why.append("超出成本上限")
-        if channel != ("agy-cli" if external else "native"):
+        if channel_filter != "auto" and channel != (channel_filter or ("agy-cli" if external else "native")):
             why.append("非本次执行通道")
         if effort and m["effort"] != effort:
             why.append("档位不符")
@@ -37,7 +38,7 @@ def snapshot(plan, task, selected, eligible, *, external=False, catalog=None, fa
             why.append("指定其他模型")
         if slug in exclude:
             why.append("手动排除")
-        if not external and channel == "native":
+        if not external and channel == "native" and plan.get("host","codex")=="codex":
             if slug.startswith("swarm/") and (not (text_only or scoped_tools) or task=="monitor"):
                 why.append("需要独立文本或指定工具范围，不能承担巡检")
             if catalog is not None:
@@ -63,7 +64,8 @@ def snapshot(plan, task, selected, eligible, *, external=False, catalog=None, fa
         rows.append(row)
     rows.sort(key=lambda r:(r["rank"] or 100000, -r.get("score",-1)))
     choice = selected.get("evidence") or {}
-    return {"task":task, "retry_of":retry_of, "scoped_tools":bool(scoped_tools),
+    return {"task":task, "host":plan.get("host","codex"), "channel":choice.get("channel"),
+            "retry_of":retry_of, "scoped_tools":bool(scoped_tools),
             "policy":choice.get("policy") or (ranks[0]["policy"] if ranks else None),
             "skills":profile["weights"], "rows":rows, "selected":choice.get("id"),
             "recommended":plan["recommendations"].get(key,{}).get("recommended_model"),
@@ -76,7 +78,7 @@ def snapshot(plan, task, selected, eligible, *, external=False, catalog=None, fa
 def persist(decision, session, snap, *, allow_replay=True):
     if not re.fullmatch(r"[\w.:-]{1,96}",decision):
         raise ValueError("Invalid dispatch ID")
-    session = session or os.getenv("CODEX_THREAD_ID")
+    session = session or (os.getenv("CODEX_THREAD_ID") if snap["host"]=="codex" else None)
     if not re.fullmatch(r"[\w.:-]{1,96}", session or ""):
         session = None
     selected = next(r for r in snap["rows"] if r["id"] == snap["selected"] and r["rank"])
@@ -86,11 +88,11 @@ def persist(decision, session, snap, *, allow_replay=True):
         old = db.execute("SELECT * FROM decisions WHERE id=?", (decision,)).fetchone()
         if old:
             if (not allow_replay or old["task"] != snap["task"] or old["model"] != selected["id"]
-                    or old["session"] != session):
+                    or old["session"] != session or json.loads(old["snapshot"]).get("host","codex")!=snap["host"]):
                 raise ValueError("Dispatch ID is already in use")
             return json.loads(old["snapshot"])
         counts = {}
-        for name, effort, n in db.execute("SELECT model,effort,count(*) FROM decisions WHERE task=? AND trial=1 GROUP BY model,effort",(snap["task"],)):
+        for name, effort, n in db.execute("SELECT model,effort,count(*) FROM decisions WHERE task=? AND trial=1 AND coalesce(json_extract(snapshot,'$.host'),'codex')=? GROUP BY model,effort",(snap["task"],snap["host"])):
             k = trial_identity(name), effort
             counts[k] = counts.get(k,0) + n
         for row in snap["rows"]:
@@ -104,7 +106,7 @@ def persist(decision, session, snap, *, allow_replay=True):
 def history():
     with evidence_db() as db:
         entries = {row["id"]:{**dict(row),"attempts":[]} for row in db.execute(
-            "SELECT id,session,created,task,model,effort,trial FROM decisions ORDER BY created DESC")}
+            "SELECT id,session,created,task,model,effort,trial,coalesce(json_extract(snapshot,'$.host'),'codex') AS host FROM decisions ORDER BY created DESC")}
         runs = [dict(r) for r in db.execute("""SELECT r.run_id,r.task,r.actual,r.effort,r.channel,r.status,
             r.finished,r.elapsed,r.planned,r.retry_of,r.cost,r.verdict,r.confirmed,a.decision,a.session,a.tokens,t.summary
             FROM runs r LEFT JOIN attempts a ON a.run_id=r.run_id LEFT JOIN tool_steps t ON t.run_id=r.run_id
@@ -120,10 +122,11 @@ def history():
                 peers.setdefault((r["task"],r["actual"],r["effort"],r["channel"]),[]).append(r)
         for r in runs:
             key = r["decision"]
-            if key not in entries or not key or entries[key]["task"] != r["task"]:
+            if (key not in entries or not key or entries[key]["task"] != r["task"]
+                    or entries[key]["host"] != channel_host(r["channel"])):
                 key = "legacy/" + r["run_id"]
                 entries[key] = {"id":key,"created":r["finished"],"task":r["task"],"session":r["session"],
-                                "legacy":True,"model":r["actual"],"attempts":[]}
+                                "legacy":True,"host":channel_host(r["channel"]),"model":r["actual"],"attempts":[]}
             r["group"] = key
             item = entries[key]
             item["session"] = item["session"] or r["session"]

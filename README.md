@@ -72,15 +72,24 @@ npx skills add https://github.com/the1sky/swarm-mix --skill swarm-mix -g
 
 ---
 
-## Default Routing Matrix
+## Unified dispatch in 2.4.0
 
-| Tier | Google Antigravity (`swarm`) | Claude Code (`Agent`) | OpenAI Codex (`spawn_agent` + CLI) |
-| :--- | :--- | :--- | :--- |
-| **L1 Core / Arch** | Inherit session model *(or `Carbon High` if on lightweight)* | Session model / `Opus (High)` | Session default model (`High`) |
-| **L2 Standard Coding** | Highest eligible ranked model | `std-author` → `Sonnet (Medium)` | Matching author profile or explicit worker model (`medium`) |
-| **Cross-Family Review** | Gemini ↔ `Claude Opus 5.5` / `Gemini 4 Carbon` *(+ optional local `Codex` GPT bridge)* | `cross-verifier` → `codex exec review` *(`Medium` / `High`)* | `claude -p --model opus` *(`medium` / `high`, fallback `sonnet`)* |
-| **L3 Scout / Docs / Daemons** | `Gemini 4 Hydrogen (Medium)` *(`monitor` off by default; on-demand only)* | `fast-scout` → `Haiku (Medium)` | `fast-scout` (`Low`) |
+Run `./install.sh` from this checkout to sync the detected hosts, then `./install.sh --check` to compare their active installations. The installer backs up replaced files, keeps existing role files, and leaves provider selection unchanged. Use `--desktop-runtime` only to refresh a previously installed user gateway, and restart it when idle. Local CLI links depend on the checkout remaining present.
 
+| Host | Native carrier | Execution evidence |
+| --- | --- | --- |
+| Antigravity | Swarm worker or CLI subagent | Session, named worker and actual transcript |
+| Claude Code | Agent with explicit model and effort | Parent session and tagged subagent JSONL |
+| Codex | Bound role or explicit worker model | Rollout, turn ID and tool outcomes |
+
+```bash
+swarm-dispatch --host agy --task frontend_ui
+swarm-dispatch --host claude --task backend_refactor
+swarm-dispatch --host codex --task scout_daemon
+swarm-models --host agy
+```
+
+A preview never consumes a trial. Bind native dispatches with --dispatch-id and --session-id. Use the returned task name and follow the host guide under skills/swarm-mix/references. Use --run only for approved text over authorized CLI channels. The --host argument selects the caller policy. It cannot prove that an interactive host launched a CLI. The panel distinguishes native carriers from CLI executions. Actual model and effort are tracked independently from the request. Unknown values stay unknown. Quality requires a confirmed verdict and artifact ID.
 ## Token Observability (`Swarm Mix` Sidecar UI & `swarm-tokens`)
 
 - **Adaptive routing** combines available catalogs, capability priors and task-specific execution evidence. Quality requires a confirmed verdict tied to an execution and artifact. See [Codex setup and limits](skills/swarm-mix/references/codex.md).
@@ -99,8 +108,7 @@ swarm-tokens --host agy -m     # Export Markdown tables (or --json for automatio
 
 - **Prompt overrides win**: Explicitly naming a model in chat always overrides this plugin.
 - **Antigravity prerequisite**: Ensure the built-in **Swarm** plugin is enabled in *Settings → Customizations*.
-- **Graceful fallbacks**: Automatically adapts to account model availability, switches across quota buckets at `0%`, and falls back to isolated same-family review if a peer CLI (`codex` / `claude`) is unavailable.
-
+- **Independent review** requires a different model family. When no eligible channel exists, report that the independent review is incomplete.
 ## License
 
 [MIT](./LICENSE)

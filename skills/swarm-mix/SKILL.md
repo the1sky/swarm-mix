@@ -3,31 +3,17 @@ name: swarm-mix
 description: 跨平台多代理三级算力分流与跨模型家族互审，支持在 Codex 桌面打开 Swarm Mix Models 面板。每次调用多代理工具或执行跨模型代码验收前必须读取。
 ---
 
-# Swarm Mix：多端统一异构编排入口 (`swarm-mix` v2.3.3)
+# Swarm Mix · 2.4.0
 
-本技能将「**3 层动态模型能力画像与自适应路由 (`model_router.py`)**」、「**单模型快审免建壳直调（`N=1` Fast-Path）**」、「**L1 旗舰攻坚 / L2 均衡编码 / L3 轻量检索**」三级分流、「**跨模型家族强制互审（默认 Medium，并发/架构/安全高危升 High）**」与「**多端分模型 Token 消耗审计 (`swarm-tokens`)**」统一封装为单包多宿主规范。各宿主（Antigravity / Claude Code / Codex）**均支持 100% 独立零依赖运行**，同时在检测到本机其它厂商 CLI 时自动解锁跨厂专长调度。简单问答与单点明确小改由主会话直接完成（子代理数 = 0）；用户单次对话口头指定的模型要求始终高于本规则。
+三端使用公共模型目录、能力画像、动态六维决策、限额试用与执行证据。先根据实际工具和宿主读取对应的细则。简单任务由主会话完成。用户指定模型、权限、材料范围和任务边界优先。
 
-## 单模型跨家族快审快通道（`N=1` 免建壳直调，优先判定）
+## 公共入口
 
-当用户仅要求 **1 个**异构模型对**架构/设计方案**（含会话 `brain/` 临时产物）或**代码改动**做独立验证/挑刺（如「用 `gpt-6.2-astra` 验证下方案」「让 Opus 审一下提交」），且无多模块并行读写需求时，**严禁拉起完整 Swarm 看板、`swarm(models)` 或 `hydrogen` 薄壳 Worker**（直接省去 50s+ 多跳建壳与留言板中转开销），由主会话单次命令直调完成：
-
-1. **点名 GPT / Codex 模型（或 Antigravity / Claude 主会话需跨池调 GPT 快审）**：
-   - 若被审方案位于仓库外的会话 `brain/` Artifact 目录，**必传 `-f / --file <绝对路径>`**（可重复传多个文件）由桥接器预读直注 `stdin`，避免 `codex` 仓库只读沙箱漏读仓外文档：
-   ```bash
-   python3 "<本SKILL所在目录>/scripts/codex_bridge.py" --mode review --cwd "<仓库目录>" \
-     --model <如 gpt-6.2-astra> --effort <medium|high> \
-     --file "<方案.md绝对路径>" --file "<契约.json绝对路径>" \
-     "<具体审查重点：对照仓库真实代码核验架构耦合、并发锁与边界漏洞>"
-   ```
-2. **点名 Claude 模型（Codex 主会话或本机已安装 `claude` CLI）**：
-   ```bash
-   cat "<方案绝对路径>" | env -u CLAUDECODE claude -p \
-     --model opus --effort <medium|high> --fallback-model sonnet \
-     --tools Read,Grep,Glob --permission-prompts none \
-     "<具体审查重点>"
-   ```
-3. **升级为完整多代理编排的唯一条件**：① 需 **`≥ 2` 个异构模型并行盲审对质**（如 `Claude Opus` + `GPT-6.2-Astra` 同时会审）；② 需在 Antigravity 内调用本机无独立 CLI 的原生异构模型（此时仅建 1 个审查 Worker，禁起 `monitor`）；③ 存在多角色并行编码 + 验收闭环。命中上述条件时再读取下方对应宿主细则。
-
+- `swarm-router --host agy|claude|codex -m` 查询建议。五维能力用于模型匹配，六项决策权重按风险、时限、相对成本上限、复杂度、容量与同类执行反馈计算。
+- `swarm-dispatch --host 宿主 --task 任务` 查询原生派单，正式委派使用唯一 --dispatch-id 与真实父会话 --session-id。Codex 角色预检按 Codex 细则执行。加 --run 时只处理经授权的自包含标准输入，由独立 CLI 执行，不额外创建转发代理。可选 --channel agy-cli、claude-cli 或 codex-bridge。高风险场景不强制试用，明确指定模型时不可悄悄换型。
+- `swarm-models --host 宿主` 以本机私有地址展示三端派单决策、试用和实绩，按实际宿主打开浏览器。不要转发本机访问地址。
+- 只有已验证的具体产物才执行 `swarm-router record --run-id 执行ID --artifact 产物版本 --verdict 结论`。编码结论为 first_pass 或 reworked，互审结论为 confirmed_defect、confirmed_clean、false_positive 或 missed_defect。猜测、未登录、超时或多人混合结论不得记为质量失败。
+- 互审显式传作者家族。回读实际模型、工具退出码和证据后作出最终判断。身份不符时，不把执行当作指定模型已通过。未经授权不得对外发送任务内容或扩大权限。
 ## 按当前宿主环境按需读取唯一对应细则（禁止全读）
 
 识别你当前所处的运行环境，**仅读取对应的那一份协议文件**并严格执行：

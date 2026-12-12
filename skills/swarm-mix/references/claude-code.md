@@ -1,32 +1,26 @@
-# Swarm Mix — Claude Code 三级分流与跨家族互审细则
+# Swarm Mix · Claude Code
 
-在 Claude Code 中委派子代理时，禁止一刀切继承高成本主模型；按职责匹配本插件注册的子代理角色（插件模式下标识带命名空间前缀 `swarm-mix:`，软链模式下为裸名，按当前会话可用 `subagent_type` 列表选取）：
+## 原生 Agent
 
-## 0. 动态能力路由预检（支持纯 Claude 独立运行）
-派发多代理任务前，可执行一次零依赖能力探测：
+简单任务在主会话中完成。授权委派时，从当前会话可调用的模型中选择，并限制子任务的权限和文件所有权。不要因为角色名预设执行模型。
+
 ```bash
-python3 "<本SKILL所在目录>/scripts/model_router.py" --host claude -m
+swarm-dispatch --host claude --task backend_refactor --risk normal --effort medium \
+  --session-id "$SESSION_ID" --dispatch-id "$DISPATCH_ID" --claude-models "$AVAILABLE_MODELS"
 ```
-- **纯 Claude Code 独立环境**：未安装 Codex / Antigravity CLI 时静默跳过外部桥接（退出码 `0`），100% 在原生 `opus` / `sonnet` / `haiku` 三档间分流。
-- **多厂共存专长分流**：检测到本机已登录 `codex` 时，除由 `cross-verifier` 执行跨家族审查外，针对高密算法/复杂状态机子任务（`algorithm_state`）亦可按推荐表调用 `scripts/codex_bridge.py --mode exec --sandbox workspace-write` 协同攻坚；验收闭环后可选执行 `model_router.py record` 沉淀通过率以驱动 L3 贝叶斯自校准。
 
-## 1. 角色三级算力分流
+SESSION_ID 为实际父会话 ID。AVAILABLE_MODELS 为本次档位可用的模型 ID 或别名，逗号分隔；没有可靠清单时省略该参数，检查登录与宿主支持。未安装全局入口时用技能目录的 `python3 -B scripts/swarm_dispatch.py`。省略派单 ID 只预览。未登录不能报告原生派单成功。
 
-| 层级 | 子代理标识 (`subagent_type`) | 底层模型与推理档位 | 适用职责与边界 |
-| :--- | :--- | :--- | :--- |
-| **L1 核心攻坚** | 主会话（或显式 `opus`） | 当前主模型 / `Claude Opus (High)` | 跨模块架构设计、核心算法实现、疑难并发/根因排障、最终合入决策 |
-| **L2 常规编码** | `swarm-mix:std-author`（或 `std-author`） | `Claude Sonnet (Medium)` | 边界清晰的独立模块开发、接口适配、单元测试补齐、常规缺陷修复（默认 `Medium` 防长思考空转；并行派发时声明互不重叠的文件所有权） |
-| **Cross-Verify** | `swarm-mix:cross-verifier`（或 `cross-verifier`） | `Haiku` 薄壳 → **OpenAI Codex 主模型 (`Medium` / `High`)** | 强制跨模型家族 Diff 审查、边界找茬与验收（只报缺陷不改代码，消除同源盲区） |
-| **L3 轻量检索** | `swarm-mix:fast-scout`（或 `fast-scout`） | `Claude Haiku (Medium)` | 代码/日志高频只读检索、符号定位、获明确授权时的文档与注释同步 |
+按预检的 model 与 effort 指定 Agent。使用已注册角色时，确认其模型设置与预检一致。插件角色带 swarm-mix: 前缀，独立安装使用裸名。角色不能满足要求时选用可指定该模型的等权限角色。L2 常规编码、L3 检索和跨家族复核分别限定职责。第一条任务消息必须以 `[swarm-task=backend_refactor planned=模型ID dispatch=派单ID]` 开头，替换实际字段。不要继承不必要的父会话上下文。
 
-## 2. 跨家族互审分级与兜底
-- **单模型快审免子代理直调（`N=1`）**：若用户仅要求用单个 GPT/Codex 模型验证一份设计方案或当前改动，主会话直接运行 `codex_bridge.py --mode review --model <slug> [--file <仓外文档路径>]`，无需再套一层 `Haiku` 子代理壳。
-- **默认日常审查（`Medium`）**：多代理流中派发 `cross-verifier` 时默认采用 `model_reasoning_effort="medium"`，兼顾跨底座找茬召回率与多轮修复收敛速度。
-- **高危场景升 `High`**：任务涉及**并发/异步竞态与状态机、跨模块核心架构契约变更、安全鉴权与边界审计**（或常规修复两轮仍未定位根因）时，在任务卡首行注明 `[高危: high]`。
-- **跨池故障兜底**：
-  - Codex 主模型限流 → `cross-verifier` 自动降级尝试 `gpt-6-luna (medium)`；
-  - 本机未装 `codex` 或离线/认证过期 → 主会话改派独立上下文的 `opus` 只读审查子代理兜底，并在交付时注明“Codex 不可用，本次为同系独立上下文审查”。
+完成后执行 `swarm-dispatch sync --dispatch-id "$DISPATCH_ID" --agent-id "$AGENT_ID"`，AGENT_ID 为真实子代理 ID。用原生记录核对最终模型、档位、完成状态和用量。无法识别的档位标成未知。未获独立验收结论不记录质量。
 
-## 3. 派单纪律
-1. **文件所有权隔离**：并行启动多个 `std-author` 前，必须在各自任务卡中写明独占修改的文件列表，禁止两个编码节点同时编辑同一文件。
-2. **审查与修改分离**：`cross-verifier` 只输出带 `文件:行号` 与触发条件的缺陷清单，修复动作交回对应 `std-author` 或主会话执行。
+## 跨家族调用
+
+单模型文本审查可直接调用下方入口。只向已授权的模型传入必要内容。作者家族取实际执行模型，审核时排除同家族。能力不足或没有异构可用通道时明确说明。
+
+```bash
+swarm-dispatch --host claude --task cross_verify --author-family anthropic --run < approved-review.txt
+```
+
+用户指定厂商、模型或执行渠道时用 --family、--model、--channel。外部命令回传实际身份及结果，失败后新派单传 --retry-of。跨宿主只读文本与原生开发任务分开统计。用 `swarm-models --host claude` 查看三端回放和当次决策。账单使用 `swarm-tokens --host claude --markdown`。
