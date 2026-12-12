@@ -41,6 +41,12 @@
 
 未开启混合会话时，可将已授权的纯文本任务通过 stdin 交给 `swarm-codex --text-task frontend_ui --family google` 等命令。此入口是外部 CLI，不会在当前父会话创建原生子代理。跨家族复核优先遵守用户要求。若 claude 登录失效，可通过 `swarm-codex --text-task cross_verify --family anthropic --effort high` 传入必要的变更文本，禁用同家族冒充独立验收。
 
+### 多轮工具调用的性能与隔离
+
+每次工具任务使用独立的 Antigravity 推理进程。仅在 Codex 会话、模型、工作目录、任务、前序工具结果和一次性调用 ID 都匹配时复用，续轮只补充上一条工具结果。任务结束、连接取消或空闲 90 秒后释放进程。网关最多保留 6 个空闲进程，未命中时按完整任务卡和历史启动新进程。
+
+macOS 上推理子进程额外限制读取 Antigravity 的全局和插件 MCP 定义，以免重复连接。任务卡授权的 MCP 调用仍由 Codex 执行。需要诊断时，启动网关前设置 `SWARM_MIX_FRESH_PROCESS=1` 可关闭进程复用，`SWARM_MIX_LOAD_AGY_MCP=1` 可恢复加载外部 MCP 定义。两个开关互相独立。现有用户级网关使用自身进程环境。
+
 ## 2. 跨家族独立互审协议（GPT 编码 → Claude 审查）
 
 完成非琐碎代码改动（多文件修改、复杂逻辑或高回归风险）后，执行只读非交互调用让 **Claude Opus** 独立审阅改动：

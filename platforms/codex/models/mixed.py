@@ -24,6 +24,7 @@ from model_router import _state_dir, _find_bin, agy_cooling as cooling, compute_
 from model_router import add_pressure_flags, pressures, reserve_trial
 import journal
 import tool_bridge
+import planner
 
 AGY_ID = re.compile(r"((?:gemini|claude)-[a-z0-9.-]+)-(low|medium|high|xhigh|max|ultra)")
 MAX_TEXT = 96000
@@ -95,7 +96,7 @@ def run_with_cancellation(args, folder, packet, connection):
                         raise
                     if connection is not None and select.select([connection],[],[],0)[0]:
                         if connection.recv(1,socket.MSG_PEEK)==b"":
-                            raise ConnectionAbortedError("Codex cancelled the turn")
+                            raise ConnectionAbortedError("Codex cancelled the turn") from None
         finally:
             if process.poll() is None:
                 try:
@@ -111,25 +112,16 @@ def run_text(binary, mid, text, usage=None, *, planning=False, connection=None):
     if not AGY_ID.fullmatch(mid) or not text.strip() or len(text.encode()) > MAX_TEXT:
         raise ValueError("Invalid model or task size")
     prompt = text if planning else "Answer this isolated text task directly. No tools, files, commands or delegation.\n" + text
-    packet = {"event": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}]}}
     try:
         with tempfile.TemporaryDirectory(prefix="swarm-text-") as folder:
-            proc = run_with_cancellation([binary, "--sandbox", "--disable-slash-commands",
-                                   "--model", mid, "--output-format", "stream-json",
-                                   "--input-format", "stream-json", "--print-timeout", "240s", "-p", ""],
-                                  folder, json.dumps(packet)+"\n", connection)
+            proc = run_with_cancellation(planner.command(binary,mid),folder,planner.packet(prompt),connection)
         output = parse_result(proc.stdout, mid)
         if usage is not None:
             for line in proc.stdout.splitlines():
                 event = json.loads(line)
                 if event.get("event") == "result":
                     raw = event["result"].get("usage") or {}
-                    tokens = raw.get("total_tokens")
-                    if isinstance(tokens, int) and tokens >= 0:
-                        usage["tokens"] = tokens
-                    for name in ("input_tokens","output_tokens"):
-                        if isinstance(raw.get(name),int) and raw[name]>=0:
-                            usage[name]=raw[name]
+                    usage.update(planner.usage_fields(raw))
     except (ConnectionAbortedError,ConnectionResetError):
         raise
     except (ValueError, KeyError, OSError, subprocess.SubprocessError) as exc:
@@ -182,7 +174,9 @@ def build_catalog(base, routes):
                    supports_search_tool=False, experimental_supported_tools=[], supports_reasoning_summaries=False,
                    supported_reasoning_levels=[{"effort": e, "description": e} for e in efforts],
                    default_reasoning_level="medium" if "medium" in efforts else efforts[0],
-                   context_window=32768, max_context_window=32768, auto_compact_token_limit=28000)
+                   # Reported usage includes Antigravity's own prompt (~35k on
+                   # Claude). Leave room above that baseline for tool results.
+                   context_window=65536, max_context_window=65536, auto_compact_token_limit=57344)
         result.append(row)
     return {**base, "models": result}
 
@@ -205,6 +199,16 @@ def check_upstream():
     except (OSError, subprocess.SubprocessError):
         pass
     raise OSError("Cannot verify the local OpenCodex service")
+
+
+class Gateway(ThreadingHTTPServer):
+    def __init__(self, *args, **kwargs):
+        self.sessions=planner.Sessions()
+        super().__init__(*args,**kwargs)
+
+    def server_close(self):
+        self.sessions.close()
+        super().server_close()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -256,8 +260,23 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 usage = {}
                 if plan:
-                    answer = tool_bridge.pending(req) or tool_bridge.decision(
-                        run_text(self.server.binary, mid, plan[0], usage, planning=True,connection=self.connection),plan[1])
+                    answer=tool_bridge.pending(req)
+                    session=self.headers.get("session-id")
+                    if answer is None and session and hasattr(self.server,"sessions") and os.getenv("SWARM_MIX_FRESH_PROCESS")!="1":
+                        try:
+                            answer=self.server.sessions.step(self.server.binary,mid,session,text,req,plan,
+                                self.connection,usage,tool_bridge.decision)
+                            report(mid, True)
+                        except (ConnectionAbortedError,ConnectionResetError):
+                            raise
+                        except (OSError,EOFError,RuntimeError) as exc:
+                            report(mid, False)
+                            if isinstance(exc,TimeoutError):
+                                raise
+                            raise RuntimeError("Planner failed") from None
+                    elif answer is None:
+                        answer=tool_bridge.decision(
+                            run_text(self.server.binary, mid, plan[0], usage, planning=True,connection=self.connection),plan[1])
                 else:
                     answer = run_text(self.server.binary, mid, text, usage,connection=self.connection)
             except (RuntimeError, TimeoutError, PermissionError, ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -384,7 +403,7 @@ def main():
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     base = json.loads((home / "native-router-models.json").read_text())
     binary, routes = discover()
-    with tempfile.TemporaryDirectory(prefix="swarm-mix-") as folder, ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+    with tempfile.TemporaryDirectory(prefix="swarm-mix-") as folder, Gateway(("127.0.0.1", 0), Handler) as server:
         catalog = Path(folder) / "catalog.json"
         catalog.write_text(json.dumps(build_catalog(base, routes)))
         server.binary, server.routes = binary, routes
@@ -406,6 +425,7 @@ def main():
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
         sys.exit(main())
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:

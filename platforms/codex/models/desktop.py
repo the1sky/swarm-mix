@@ -7,6 +7,7 @@ import json
 import os
 import plistlib
 import secrets
+import signal
 import socket
 import subprocess
 import sys
@@ -14,7 +15,6 @@ import tempfile
 import threading
 import time
 import tomllib
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -105,7 +105,7 @@ def serve():
     listener=activated_socket()
     if listener.getsockname()!=("127.0.0.1",config["port"]):
         raise RuntimeError("Unexpected bind address")
-    with ThreadingHTTPServer(listener.getsockname(),mixed.Handler,bind_and_activate=False) as server:
+    with mixed.Gateway(listener.getsockname(),mixed.Handler,bind_and_activate=False) as server:
         server.socket.close()
         server.socket=listener
         server.server_port=config["port"]
@@ -203,4 +203,5 @@ def main():
 
 
 if __name__=="__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     main()
