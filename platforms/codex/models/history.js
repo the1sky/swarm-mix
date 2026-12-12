@@ -62,6 +62,14 @@ const dispatchPanel = (() => {
           .map(([k,v])=>names[k]+" "+(v>0?"+":"")+number(v,6)).join(" · ");
         box.append(line("本条记录对当前同类指标的影响（加权前）  "+(effect||"暂无变化")));
       }
+      if(r.steps?.length){
+        const tools=make("details");
+        const labels={read:"读取文件",search:"搜索",test:"运行测试",apply_patch:"修改文件",command:"命令",mcp:"MCP",other:"其他工具"};
+        tools.append(make("summary","工具调用 · "+r.steps.length+" 次"));
+        r.steps.forEach((step,i)=>tools.append(line([i+1,labels[step.tool],status[step.status]||"状态未知",
+          step.exit_code!=null?"退出码 "+step.exit_code:null,step.seconds!=null?step.seconds+" 秒":null].filter(Boolean).join("  ·  "))));
+        box.append(tools);
+      }
       const detail=make("details"); detail.append(make("summary","执行编号"),make("code",r.run_id));
       if (r.retry_of) detail.append(line("重试来源 "+r.retry_of));
       box.append(detail);
@@ -162,7 +170,7 @@ const dispatchPanel = (() => {
     const runner=s.rows.find(r=>r.rank && r!==selected);
     const basis={pinned:"明确指定",trial:"新模型试用",constrained:"约束筛选后排名第一",ranked:"综合评分第一"};
     const heading=make("div",null,"decision-head");
-    heading.append(make("span",entry?"历史快照":"实时预检","tag"),make("span",task(s.task)),make("span",s.external?"外部文本调用":"Codex 原生"));
+    heading.append(make("span",entry?"历史快照":"实时预检","tag"),make("span",task(s.task)),make("span",s.external?"外部文本调用":s.scoped_tools?"Codex 原生 · 限定工具":"Codex 原生"));
     block.append(heading,make("h3",s.selected||"无合格模型","chosen-name"));
     if(selected){
       block.append(line([basis[s.basis],selected.channel,"得分 "+selected.score, s.recommended!==s.selected?"路由首选 "+s.recommended:null].filter(Boolean).join("  ·  "),"reason"));

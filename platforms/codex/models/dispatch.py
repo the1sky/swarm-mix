@@ -43,7 +43,7 @@ def task_policy(task, profile):
 
 
 def select_dispatches(plan, catalog, profiles, *, family=None, model=None, text_only=False, exclude=(), requested_effort=None,
-                      choose=None, capture=None):
+                      choose=None, capture=None, scoped_tools=False):
     live = None if catalog is None else {row["id"]: row for row in catalog if not row["hidden"]}
     candidates = {(m["channel"], m["id"]): m for m in plan["models"] if m.get("available", True)}
     selections = {}
@@ -78,7 +78,7 @@ def select_dispatches(plan, catalog, profiles, *, family=None, model=None, text_
             if role == "review" and (not vendor or vendor == "other" or
                     vendor.removesuffix("-oss") == plan.get("author_family_assumed", "openai").removesuffix("-oss")):
                 continue
-            if name.startswith("swarm/") and (role == "monitor" or not text_only):
+            if name.startswith("swarm/") and (role == "monitor" or not (text_only or scoped_tools)):
                 continue
             if role in ("scout", "monitor") and candidate.get("tier") == "l1" and not model:
                 continue
@@ -94,6 +94,7 @@ def select_dispatches(plan, catalog, profiles, *, family=None, model=None, text_
             if any(o["model"] == name for o in options):
                 continue
             options.append({"agent_type": agent, "model": name, "effort": effort,
+                            "scope_required": bool(scoped_tools and name.startswith("swarm/")),
                             "basis": "primary" if variant == primary else "fallback" if variant == fallback else "ranked",
                             "channel": "native", "transport": "agy-cli" if name.startswith("swarm/") else "provider",
                             "evidence": item, "override": agent in ("worker", "explorer")})

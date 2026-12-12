@@ -190,7 +190,8 @@ def get_model_view(codex_home, *, author_family=None, min_context=0, refresh=Fal
         traces[task] = journal.snapshot(plan, task, result, captured[task], context=context, min_context=min_context,
                     catalog=catalog if catalog_available else None, effort=result.get("effort"),
                     family=constraints.get("family"), model=constraints.get("model"),
-                    text_only=constraints.get("text_only"), exclude=constraints.get("exclude", ()), retry_of=retry_of)
+                    text_only=constraints.get("text_only"), scoped_tools=constraints.get("scoped_tools"),
+                    exclude=constraints.get("exclude", ()), retry_of=retry_of)
         if dispatch_id and task in tasks and result.get("model"):
             traces[task] = journal.persist(dispatch_id, session_id, traces[task])
             result["dispatch_id"] = dispatch_id
@@ -234,14 +235,17 @@ def main():
     parser.add_argument("--min-context", type=int, default=0)
     parser.add_argument("--refresh", action="store_true")
     add_pressure_flags(parser, dispatch=True)
-    parser.add_argument("--text-only", action="store_true", help="Allow text-only agents with no Codex tools")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--text-only", action="store_true", help="Allow text-only agents with no Codex tools")
+    mode.add_argument("--scoped-tools", action="store_true", help="Use explicit Codex files and test scope")
     args = parser.parse_args()
     if args.dispatch_id and len(args.task) != 1:
         parser.error("A committed dispatch requires exactly one task")
     codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     view = get_model_view(codex_home, family=args.family, model=args.model, exclude=args.exclude,
                           author_family=args.author_family, min_context=args.min_context,
-                          refresh=args.refresh, text_only=args.text_only, requested_effort=args.effort,
+                          refresh=args.refresh, text_only=args.text_only, scoped_tools=args.scoped_tools,
+                          requested_effort=args.effort,
                           context=pressures(args, parser), dispatch_id=args.dispatch_id,
                           tasks=args.task, trial_budget=args.trial_budget, session_id=args.session_id, retry_of=args.retry_of)
     for task in args.task:

@@ -26,9 +26,18 @@
 
 ## 1. 混合模型会话
 
-本机运行 `swarm-codex` 可启动独立的 Codex 混合会话。它要求已运行在本机 17100 端口的 OpenCodex、native-router-models.json 和已登录的 agy。仅在本次进程中扩展目录，主模型沿用现有设置。默认桌面会话不继承此临时提供方。不要在旧会话里直接指定 swarm/ 前缀。
+如果当前 Codex 的模型目录已列出 swarm/ 模型，直接在当前线程派单。先核对当前会话可用模型，旧会话可能保留旧提供方。独立入口 `swarm-codex` 仍可单独启动。混合路由依赖本机 OpenCodex 用户服务、native-router-models.json 和 Antigravity CLI。
 
-仅在自包含纯文本分析、审查或草稿任务允许 `--text-only`。swarm/ 开头的子代理经 Antigravity 执行，仅传本次任务卡，不附带父对话、历史消息、工具结果或项目文件。不要传凭据。需要文件、工具、写入或后台巡检时保持普通原生角色。委派后等待完成并核对实际记录。外部服务超时后更换可用候选，不能把超时记为代码质量失败。
+自包含文本任务使用 `--text-only`。需要在具体文件内搜索、读取、打补丁或执行指定测试时使用 `--scoped-tools`。需要任意命令、复杂工具、后台巡检或不允许向外部模型发送材料时，使用普通原生角色，省略这两个参数。只有在允许把范围内代码与工具结果交给 Antigravity 时，才能启用 swarm/ 工具任务。禁止凭据、个人数据和未授权材料。
+
+当预检返回 scope_required=true，传入自包含子任务，在可选的 [swarm-task=…] 独立标记行之后紧接一行 `[swarm-tools] ` 和 JSON。明确列出仓库相对路径，不能用通配符、目录、绝对路径或符号链接；修改既有文件须同时列在 read 与 write 中。只读任务不要声明 write、tests 或 mcp。下例仅演示格式。
+
+```text
+[swarm-tools] {"read":["src/price.py","tests/test_price.py"],"write":["src/price.py"],"tests":["python3 -B -m unittest tests.test_price"]}
+读取这两个文件，修复金额计算，运行列出的测试并报告结果。
+```
+
+工具请求由 Codex 主机执行。只传回本次受限工具的输出和任务内容；遵循原有审批、沙箱与项目约定。模型不能指定任意 shell，测试须为网关支持且任务已授权的命令。工具调用最多 12 步。未核对退出码和实际结果之前不要报告通过。失败后按重试预检更换候选并保留执行 ID。
 
 未开启混合会话时，可将已授权的纯文本任务通过 stdin 交给 `swarm-codex --text-task frontend_ui --family google` 等命令。此入口是外部 CLI，不会在当前父会话创建原生子代理。跨家族复核优先遵守用户要求。若 claude 登录失效，可通过 `swarm-codex --text-task cross_verify --family anthropic --effort high` 传入必要的变更文本，禁用同家族冒充独立验收。
 

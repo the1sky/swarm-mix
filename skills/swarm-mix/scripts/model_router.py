@@ -630,11 +630,13 @@ def evidence_db():
             effort TEXT, trial INTEGER, snapshot TEXT)""")
         db.execute("""CREATE TABLE IF NOT EXISTS attempts(
             run_id TEXT PRIMARY KEY, decision TEXT, session TEXT, tokens INTEGER)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS tool_steps(
+            run_id TEXT PRIMARY KEY, summary TEXT NOT NULL)""")
         yield db
 
 
 def record_run(run_id, task, actual, effort, channel, status, *, finished=None, elapsed=None,
-               planned=None, retry_of=None, cost=None, decision=None, session=None, tokens=None):
+               planned=None, retry_of=None, cost=None, decision=None, session=None, tokens=None, steps=None):
     if status not in {"success", "timeout", "auth", "error", "cancelled"}:
         raise ValueError("Invalid execution status")
     if not all(isinstance(v, str) and v.strip() for v in (run_id, task, actual, effort, channel)):
@@ -652,6 +654,8 @@ def record_run(run_id, task, actual, effort, channel, status, *, finished=None, 
             if tuple(old) != values[1:6]:
                 raise ValueError("Conflicting execution ID")
         db.execute("INSERT OR IGNORE INTO attempts VALUES(?,?,?,?)", (run_id, decision, session, tokens))
+        if steps:
+            db.execute("INSERT OR IGNORE INTO tool_steps VALUES(?,?)", (run_id, json.dumps(steps)))
         return bool(cur.rowcount)
 
 
@@ -705,6 +709,7 @@ def ingest_rollout(path, task=None, dispatch_id=None):
     tokens = None
     linked = None
     first_turn = None
+    steps = {}
     count = 0
     with path.open(encoding="utf-8") as f:
         for line in f:
@@ -722,7 +727,7 @@ def ingest_rollout(path, task=None, dispatch_id=None):
                             if not linked or (linked["session"] and linked["session"] != meta["parent_thread_id"]):
                                 raise ValueError("Dispatch not found in this parent session")
                         else:
-                            linked = next((r for r in db.execute("SELECT * FROM decisions WHERE session=?",
+                            linked = next((r for r in db.execute("SELECT * FROM decisions WHERE session=? OR session IS NULL",
                                 (meta["parent_thread_id"],)) if agent_name(r["id"])==name),None)
             elif kind == "turn_context":
                 active = p["turn_id"]
@@ -732,6 +737,32 @@ def ingest_rollout(path, task=None, dispatch_id=None):
                 first_turn = first_turn or active
                 turns[active] = p
                 tokens = None
+                steps = {}
+            elif kind=="response_item" and active and p.get("type") in ("function_call","custom_tool_call"):
+                cid = p.get("call_id")
+                if not cid:
+                    continue
+                name = p.get("name")
+                if name == "exec_command":
+                    try:
+                        cmd = json.loads(p["arguments"]).get("cmd","")
+                        name = ("read" if cmd.startswith("/bin/cat ") else "search" if cmd.startswith("/usr/bin/grep ")
+                                else "test" if cid.startswith("call_sm_") else "command")
+                    except (ValueError,KeyError,TypeError,AttributeError):
+                        name = "command"
+                elif name!="apply_patch":
+                    name = "mcp" if (p.get("namespace") or "").startswith("mcp__") else "other"
+                steps[cid] = {"tool":name, "status":"unknown"}
+            elif kind=="response_item" and active and p.get("type") in ("function_call_output","custom_tool_call_output"):
+                step = steps.get(p.get("call_id"))
+                if step is not None:
+                    summary = str(p.get("output",""))[:280].split("Output:",1)[0]
+                    code = re.search(r"(?:Process exited with code|Exit code:)\s*(-?\d+)",summary)
+                    duration = re.search(r"Wall time:\s*([0-9.]+) seconds", summary)
+                    if code:
+                        step.update(status="success" if code[1]=="0" else "error",exit_code=int(code[1]))
+                    if duration:
+                        step.update(seconds=float(duration[1]))
             elif kind == "event_msg" and p.get("type") == "token_count":
                 usage = (p.get("info") or {}).get("total_token_usage") or {}
                 if len(turns) == 1 and isinstance(usage.get("total_tokens"), int):
@@ -766,7 +797,7 @@ def ingest_rollout(path, task=None, dispatch_id=None):
                 count += record_run(meta["id"] + ":" + tid, label, actual, effort, channel, status,
                                     elapsed=p["duration_ms"] / 1000 if p.get("duration_ms") is not None else None,
                                     finished=p["completed_at"], planned=planned, retry_of=retry,
-                                    decision=decision, session=meta["parent_thread_id"], tokens=tokens)
+                                    decision=decision, session=meta["parent_thread_id"], tokens=tokens,steps=list(steps.values()))
     return count
 
 
@@ -1133,7 +1164,18 @@ def compute_routing_plan(
     now = time.time()
     native_channel = "native:" + resolved_host
     if resolved_host == "codex":
-        native_channel = "native:swarm_mix" if os.environ.get("SWARM_MIX_SESSION_CATALOG") else "native:openai"
+        native_channel = "native:openai"
+        config = _codex_home() / "config.toml"
+        if os.environ.get("SWARM_MIX_SESSION_CATALOG"):
+            native_channel = "native:swarm_mix"
+        elif config.is_file():
+            for line in config.read_text(encoding="utf-8").splitlines():
+                if line.lstrip().startswith("["):
+                    break
+                match = TOML_STR_RE.match(line)
+                if match and match[1]=="model_provider":
+                    native_channel = "native:"+match[2]
+                    break
     pools: Dict[str, Any] = {}
     raw_candidates: List[Dict[str, Any]] = []
 

@@ -6,6 +6,9 @@ import json
 import os
 import re
 import secrets
+import signal
+import select
+import socket
 import shutil
 import subprocess
 import sys
@@ -20,6 +23,7 @@ from models_data import DESKTOP_CLI
 from model_router import _state_dir, _find_bin, agy_cooling as cooling, compute_routing_plan, record_run
 from model_router import add_pressure_flags, pressures, reserve_trial
 import journal
+import tool_bridge
 
 AGY_ID = re.compile(r"((?:gemini|claude)-[a-z0-9.-]+)-(low|medium|high|xhigh|max|ultra)")
 MAX_TEXT = 96000
@@ -73,26 +77,61 @@ def parse_result(data, mid):
     return result["response"].strip()
 
 
-def run_text(binary, mid, text, usage=None):
+def run_with_cancellation(args, folder, packet, connection):
+    import time
+    deadline=time.monotonic()+285
+    with subprocess.Popen(args, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True, start_new_session=True) as process:
+        try:
+            while True:
+                try:
+                    out,err=process.communicate(packet,timeout=2)
+                    result=subprocess.CompletedProcess(args,process.returncode,out,err)
+                    result.check_returncode()
+                    return result
+                except subprocess.TimeoutExpired:
+                    packet=None
+                    if time.monotonic()>deadline:
+                        raise
+                    if connection is not None and select.select([connection],[],[],0)[0]:
+                        if connection.recv(1,socket.MSG_PEEK)==b"":
+                            raise ConnectionAbortedError("Codex cancelled the turn")
+        finally:
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid,signal.SIGTERM)
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid,signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+
+def run_text(binary, mid, text, usage=None, *, planning=False, connection=None):
     if not AGY_ID.fullmatch(mid) or not text.strip() or len(text.encode()) > MAX_TEXT:
         raise ValueError("Invalid model or task size")
-    prompt = "Answer this isolated text task directly. No tools, files, commands or delegation.\n" + text
+    prompt = text if planning else "Answer this isolated text task directly. No tools, files, commands or delegation.\n" + text
     packet = {"event": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}]}}
     try:
         with tempfile.TemporaryDirectory(prefix="swarm-text-") as folder:
-            proc = subprocess.run([binary, "--sandbox", "--disable-slash-commands",
+            proc = run_with_cancellation([binary, "--sandbox", "--disable-slash-commands",
                                    "--model", mid, "--output-format", "stream-json",
                                    "--input-format", "stream-json", "--print-timeout", "240s", "-p", ""],
-                                  cwd=folder, input=json.dumps(packet) + "\n", capture_output=True,
-                                  timeout=285, text=True, check=True)
+                                  folder, json.dumps(packet)+"\n", connection)
         output = parse_result(proc.stdout, mid)
         if usage is not None:
             for line in proc.stdout.splitlines():
                 event = json.loads(line)
                 if event.get("event") == "result":
-                    tokens = (event["result"].get("usage") or {}).get("total_tokens")
+                    raw = event["result"].get("usage") or {}
+                    tokens = raw.get("total_tokens")
                     if isinstance(tokens, int) and tokens >= 0:
                         usage["tokens"] = tokens
+                    for name in ("input_tokens","output_tokens"):
+                        if isinstance(raw.get(name),int) and raw[name]>=0:
+                            usage[name]=raw[name]
+    except (ConnectionAbortedError,ConnectionResetError):
+        raise
     except (ValueError, KeyError, OSError, subprocess.SubprocessError) as exc:
         report(mid, False)
         detail = str(getattr(exc, "stderr", "")).lower()
@@ -136,8 +175,9 @@ def build_catalog(base, routes):
         if not efforts:
             continue
         row = {k: v for k, v in template.items() if not k.startswith("opencodex_")}
+        row.pop("tool_mode", None)
         row.update(slug=slug, display_name=slug[6:] + " · Swarm Mix",
-                   description="Isolated text requests via Antigravity. No Codex tools or workspace access.",
+                   description="Antigravity worker. Explicit [swarm-tools] task scope enables Codex tools.",
                    visibility="list", priority=100 + len(result), input_modalities=["text"],
                    supports_search_tool=False, experimental_supported_tools=[], supports_reasoning_summaries=False,
                    supported_reasoning_levels=[{"effort": e, "description": e} for e in efforts],
@@ -168,14 +208,27 @@ def check_upstream():
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 75
+
     def log_message(self, *args):
         pass
 
+    def do_GET(self):
+        if (self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}"
+                or self.headers.get("Origin") or self.path != self.server.path.removesuffix("responses")+"health"):
+            return self.send_error(404)
+        self.send_response(200)
+        self.send_header("Content-Length","5")
+        self.end_headers()
+        self.wfile.write(b"ready")
+
     def do_POST(self):
         if (self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}"
-                or self.path != self.server.path or self.headers.get("Origin")):
+                or self.path not in (self.server.path,self.server.path+"/compact") or self.headers.get("Origin")):
             return self.send_error(404)
         try:
+            if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length",[]))!=1:
+                return self.send_error(400,"Expected one Content-Length")
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= 64 * 1024 * 1024:
                 return self.send_error(413)
@@ -184,10 +237,13 @@ class Handler(BaseHTTPRequestHandler):
             slug = req["model"]
             if slug in self.server.upstream:
                 return self.forward(body)
+            if self.path != self.server.path:
+                return self.send_error(400,"Unsupported compact operation")
             mid = self.server.routes[slug][req["reasoning"]["effort"]]
             if cooling(mid):
                 return self.send_error(409, "Route cooling down")
             text = task_text(req)
+            plan = tool_bridge.prepare(req, text)
             if len(text.encode()) > MAX_TEXT:
                 return self.send_error(413)
             self.send_response(200)
@@ -198,11 +254,25 @@ class Handler(BaseHTTPRequestHandler):
             base = {"id": rid, "object": "response", "model": slug, "created_at": int(time.time())}
             self.event("response.created", response={**base, "status": "in_progress", "output": []})
             try:
-                answer = run_text(self.server.binary, mid, text)
-            except (RuntimeError, TimeoutError, PermissionError) as exc:
+                usage = {}
+                if plan:
+                    answer = tool_bridge.pending(req) or tool_bridge.decision(
+                        run_text(self.server.binary, mid, plan[0], usage, planning=True,connection=self.connection),plan[1])
+                else:
+                    answer = run_text(self.server.binary, mid, text, usage,connection=self.connection)
+            except (RuntimeError, TimeoutError, PermissionError, ValueError, KeyError, TypeError, AttributeError) as exc:
                 reason = "timeout" if isinstance(exc, TimeoutError) else "unauthorized" if isinstance(exc, PermissionError) else "failure"
+                if isinstance(exc,(ValueError,KeyError,TypeError,AttributeError)):
+                    reason = "invalid or out-of-scope tool action"
                 return self.event("response.failed", response={**base, "status": "failed",
                                   "error": {"code": "model_error", "message": "Antigravity " + reason + " for " + mid}})
+            if all(k in usage for k in ("input_tokens","output_tokens","tokens")):
+                base["usage"]={"input_tokens":usage["input_tokens"],"output_tokens":usage["output_tokens"],
+                               "total_tokens":usage["tokens"]}
+            if isinstance(answer,dict):
+                self.event("response.output_item.added",output_index=0,item={**answer,"status":"in_progress"})
+                self.event("response.output_item.done",output_index=0,item=answer)
+                return self.event("response.completed",response={**base,"status":"completed","output":[answer]})
             item = {"id": message, "type": "message", "role": "assistant", "status": "completed",
                     "content": [{"type": "output_text", "text": answer, "annotations": []}]}
             self.event("response.output_item.added", output_index=0, item={**item, "status": "in_progress", "content": []})
@@ -211,7 +281,7 @@ class Handler(BaseHTTPRequestHandler):
             self.event("response.completed", response={**base, "status": "completed", "output": [item]})
         except (KeyError, ValueError, TypeError, AttributeError):
             self.send_error(400, "Unsupported model, effort or request")
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             return
         except (OSError, http.client.HTTPException):
             self.send_error(502, "Local provider unavailable")
@@ -229,7 +299,7 @@ class Handler(BaseHTTPRequestHandler):
             con.auto_open = False
             headers = {k: v for k, v in self.headers.items() if k.lower() not in
                        {"host", "connection", "content-length", "transfer-encoding", "accept-encoding"}}
-            con.request("POST", "/v1/responses", body, headers)
+            con.request("POST", "/v1/responses"+("/compact" if self.path.endswith("/compact") else ""), body, headers)
             res = con.getresponse()
             self.send_response(res.status)
             for k, v in res.getheaders():
@@ -298,7 +368,8 @@ def external(args):
         return 1
     finally:
         record_run(rid, task, mid, effort, "agy-cli", status, elapsed=time.monotonic()-start,
-                   planned=mid, retry_of=opts.retry_of, decision=decision, session=opts.session_id, **usage)
+                   planned=mid, retry_of=opts.retry_of, decision=decision, session=opts.session_id,
+                   tokens=usage.get("tokens"))
 
 
 def main():

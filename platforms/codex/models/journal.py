@@ -7,7 +7,7 @@ from model_router import evidence_db, PAREN_EFFORT_RE, trial_identity, adjustmen
 
 
 def snapshot(plan, task, selected, eligible, *, external=False, catalog=None, family=None,
-             model=None, text_only=False, exclude=(), effort=None, min_context=0, context=None, retry_of=None):
+             model=None, text_only=False, scoped_tools=False, exclude=(), effort=None, min_context=0, context=None, retry_of=None):
     key = "scout_daemon" if task == "monitor" else task
     profile = plan["task_profiles"][key]
     context = context or {}
@@ -38,8 +38,8 @@ def snapshot(plan, task, selected, eligible, *, external=False, catalog=None, fa
         if slug in exclude:
             why.append("手动排除")
         if not external and channel == "native":
-            if slug.startswith("swarm/") and (not text_only or task=="monitor"):
-                why.append("仅支持独立文本")
+            if slug.startswith("swarm/") and (not (text_only or scoped_tools) or task=="monitor"):
+                why.append("需要独立文本或指定工具范围，不能承担巡检")
             if catalog is not None:
                 if slug not in live or live[slug]["hidden"]:
                     why.append("目录缺失或隐藏")
@@ -63,7 +63,8 @@ def snapshot(plan, task, selected, eligible, *, external=False, catalog=None, fa
         rows.append(row)
     rows.sort(key=lambda r:(r["rank"] or 100000, -r.get("score",-1)))
     choice = selected.get("evidence") or {}
-    return {"task":task, "retry_of":retry_of, "policy":choice.get("policy") or (ranks[0]["policy"] if ranks else None),
+    return {"task":task, "retry_of":retry_of, "scoped_tools":bool(scoped_tools),
+            "policy":choice.get("policy") or (ranks[0]["policy"] if ranks else None),
             "skills":profile["weights"], "rows":rows, "selected":choice.get("id"),
             "recommended":plan["recommendations"].get(key,{}).get("recommended_model"),
             "trial":selected.get("exploration") or {}, "external":external,
@@ -105,8 +106,11 @@ def history():
         entries = {row["id"]:{**dict(row),"attempts":[]} for row in db.execute(
             "SELECT id,session,created,task,model,effort,trial FROM decisions ORDER BY created DESC")}
         runs = [dict(r) for r in db.execute("""SELECT r.run_id,r.task,r.actual,r.effort,r.channel,r.status,
-            r.finished,r.elapsed,r.planned,r.retry_of,r.cost,r.verdict,r.confirmed,a.decision,a.session,a.tokens
-            FROM runs r LEFT JOIN attempts a ON a.run_id=r.run_id ORDER BY r.finished""")]
+            r.finished,r.elapsed,r.planned,r.retry_of,r.cost,r.verdict,r.confirmed,a.decision,a.session,a.tokens,t.summary
+            FROM runs r LEFT JOIN attempts a ON a.run_id=r.run_id LEFT JOIN tool_steps t ON t.run_id=r.run_id
+            ORDER BY r.finished""")]
+        for run in runs:
+            run["steps"] = json.loads(run.pop("summary") or "[]")
         ids = {r["run_id"]:r for r in runs}
         now = time.time()
         cfg = load_priors()
