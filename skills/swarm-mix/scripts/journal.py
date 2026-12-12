@@ -39,6 +39,8 @@ def snapshot(plan, task, selected, eligible, *, external=False, catalog=None, fa
         if slug in exclude:
             why.append("手动排除")
         if not external and channel == "native" and plan.get("host","codex")=="codex":
+            if not model and task in ("scout_daemon", "monitor") and m["tier"] == "l1":
+                why.append("检索与巡检仅使用 L2 / L3")
             if slug.startswith("swarm/") and (not (text_only or scoped_tools) or task=="monitor"):
                 why.append("需要独立文本或指定工具范围，不能承担巡检")
             if catalog is not None:
@@ -56,7 +58,7 @@ def snapshot(plan, task, selected, eligible, *, external=False, catalog=None, fa
             why.append("近期执行失败冷却")
         if mid not in ids and not why:
             why.append("缺少匹配角色或职责限制")
-        row = {k:m.get(k) for k in ("id","channel","effort","scores","tier","vendor","quota_pct",
+        row = {k:m.get(k) for k in ("id","channel","execution_channel","identity","effort","scores","tier","vendor","quota_pct",
                                     "context_window","cost_units","prior_source","is_new","superseded_by")}
         row.update(rank=ids.get(mid), reasons=[] if mid in ids else why, fit=fit)
         if score:
@@ -64,13 +66,13 @@ def snapshot(plan, task, selected, eligible, *, external=False, catalog=None, fa
         rows.append(row)
     rows.sort(key=lambda r:(r["rank"] or 100000, -r.get("score",-1)))
     choice = selected.get("evidence") or {}
-    return {"task":task, "host":plan.get("host","codex"), "channel":choice.get("channel"),
-            "retry_of":retry_of, "scoped_tools":bool(scoped_tools),
-            "policy":choice.get("policy") or (ranks[0]["policy"] if ranks else None),
+    return {"task":task, "host":plan.get("host","codex"), "channel":choice.get("channel"), "score_version":"six-v1",
+            "retry_of":retry_of, "scoped_tools":bool(scoped_tools), "text_only":bool(text_only),
+            "policy":choice.get("policy") or (ranks[0]["policy"] if ranks else plan.get("policies",{}).get(key)),
             "skills":profile["weights"], "rows":rows, "selected":choice.get("id"),
             "recommended":plan["recommendations"].get(key,{}).get("recommended_model"),
             "trial":selected.get("exploration") or {}, "external":external,
-            "basis":"pinned" if model else "trial" if (selected.get("exploration") or {}).get("trial")
+            "basis":"unavailable" if not choice else "pinned" if model else "trial" if (selected.get("exploration") or {}).get("trial")
                     else "constrained" if family or (eligible and ranks and eligible[0]["id"] != ranks[0]["id"])
                     else "ranked"}
 
@@ -104,6 +106,7 @@ def persist(decision, session, snap, *, allow_replay=True):
 
 
 def history():
+    from feedback import summaries
     with evidence_db() as db:
         entries = {row["id"]:{**dict(row),"attempts":[]} for row in db.execute(
             "SELECT id,session,created,task,model,effort,trial,coalesce(json_extract(snapshot,'$.host'),'codex') AS host FROM decisions ORDER BY created DESC")}
@@ -111,8 +114,11 @@ def history():
             r.finished,r.elapsed,r.planned,r.retry_of,r.cost,r.verdict,r.confirmed,a.decision,a.session,a.tokens,t.summary
             FROM runs r LEFT JOIN attempts a ON a.run_id=r.run_id LEFT JOIN tool_steps t ON t.run_id=r.run_id
             ORDER BY r.finished""")]
+        reports = summaries(db)
         for run in runs:
             run["steps"] = json.loads(run.pop("summary") or "[]")
+            if run["run_id"] in reports:
+                run["feedback"] = reports[run["run_id"]]
         ids = {r["run_id"]:r for r in runs}
         now = time.time()
         cfg = load_priors()

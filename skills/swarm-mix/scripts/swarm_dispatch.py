@@ -37,6 +37,19 @@ def claude_ready():
         return False
 
 
+def native_probe(host, *, explicit_agy=False):
+    """Use the same ready check for native dispatch and its read-only preview."""
+    if host == "claude" and not claude_ready():
+        return None, ("native",)
+    if host == "agy" and not explicit_agy:
+        try:
+            _, routes = agy_bridge.discover()
+            return frozenset(mid for variants in routes.values() for mid in variants.values()), ()
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            return None, ("native",)
+    return None, ()
+
+
 def preflight(
     plan,
     task,
@@ -54,6 +67,7 @@ def preflight(
     retry_of=None,
     blocked=(),
     execute=False,
+    include_unavailable=False,
 ):
     """Rank once, then filter for the requested execution surface before exploration."""
     host = plan["host"]
@@ -89,14 +103,21 @@ def preflight(
             reasons[mid] = ["外部 CLI 未声明支持该型号"]
         else:
             options.append({"model": name, "effort": effort, "channel": route, "evidence": record})
-    if not options:
+    if not options and not include_unavailable:
         return {"basis": "unavailable", "host": host, "task": task, "blocked": list(blocked)}, None
     index, trial = 0, {"reason": "no_trial"}
-    if dispatch and context.get("risk") == "low" and not model and not retry_of:
+    if options and dispatch and context.get("risk") == "low" and not model and not retry_of:
         index, trial = mr.reserve_trial(
             task, options, dispatch, plan["exploration"], limit=trial_budget, host=host
         )
-    result = dict(options[index], host=host, task=task, exploration=trial)
+    result = (
+        dict(options[index], host=host, task=task, exploration=trial)
+        if options else {"basis": "unavailable", "host": host, "task": task, "blocked": list(blocked)}
+    )
+    if not options and "native" in blocked:
+        for candidate in plan["models"]:
+            if candidate["channel"] == "native":
+                reasons.setdefault(candidate["id"], ["通道未登录或不可用"])
     snap = journal.snapshot(
         plan,
         task,
@@ -113,6 +134,8 @@ def preflight(
         retry_of=retry_of,
         exclusions=reasons,
     )
+    if not options:
+        return result, snap
     if dispatch:
         snap = journal.persist(dispatch, session, snap, allow_replay=not execute)
         result.update(dispatch_id=dispatch, task_name=mr.agent_name(dispatch))
@@ -387,21 +410,19 @@ def main(argv=None):
     text = sys.stdin.read(agy_bridge.MAX_TEXT + 1) if opts.run else ""
     if opts.run and (not text.strip() or len(text.encode()) > agy_bridge.MAX_TEXT):
         p.error("A non-empty authorized task of at most 96000 bytes is required")
-    agy_ids = None
-    blocked = []
+    agy_ids, native_blocked = (None, ()) if opts.run else native_probe(opts.host, explicit_agy=bool(opts.agy_models_json))
+    blocked = list(native_blocked)
     if opts.run and channel in ("auto", "codex-bridge") and not codex_bridge.probe_codex()["available"]:
         blocked.append("codex-bridge")
-    if opts.host == "claude" or (opts.run and channel in ("auto", "claude-cli")):
+    if opts.run and (opts.host == "claude" or channel in ("auto", "claude-cli")):
         if not claude_ready():
-            blocked.append("claude-cli" if opts.run else "native")
-    if (opts.host == "agy" and not opts.run and not opts.agy_models_json) or (
-        opts.run and channel in ("auto", "agy-cli")
-    ):
+            blocked.append("claude-cli")
+    if opts.run and channel in ("auto", "agy-cli"):
         try:
             _, routes = agy_bridge.discover()
             agy_ids = {mid for variants in routes.values() for mid in variants.values()}
         except (RuntimeError, OSError, subprocess.SubprocessError):
-            blocked.append("agy-cli" if opts.run else "native")
+            blocked.append("agy-cli")
     if opts.agy_models_json:
         data = json.loads(opts.agy_models_json)
         if not data.get("models") or not all(SAFE.fullmatch(v) for v in data["models"]):

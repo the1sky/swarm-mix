@@ -11,7 +11,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from dispatch import read_profiles, select_dispatches
+from dispatch import read_profiles, select_dispatches, task_policy
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -105,6 +105,10 @@ def catalog_row(raw):
     }
 
 
+def read_catalog_rows():
+    return [catalog_row(row) for row in read_catalog()]
+
+
 def read_run_header(path):
     try:
         with path.open(encoding="utf-8") as stream:
@@ -157,19 +161,22 @@ def read_runs(session_root, thread_id=None):
 
 
 def get_model_view(codex_home, *, author_family=None, min_context=0, refresh=False, context=None,
-                   dispatch_id=None, tasks=(), trial_budget=None, session_id=None, retry_of=None, **constraints):
+                   dispatch_id=None, tasks=(), trial_budget=None, session_id=None, retry_of=None,
+                   read_only=False, catalog_reader=None, **constraints):
+    if read_only and dispatch_id:
+        raise ValueError("Read-only routing cannot commit a dispatch")
     warnings = []
     plan_available = True
     try:
         plan = compute_routing_plan(host="codex", author_family=author_family,
-                                    min_context=min_context, refresh_agy=refresh, context=context)
+                                    min_context=min_context, refresh_agy=refresh, context=context, read_only=read_only)
     except Exception as error:
         print(f"Models routing read failed: {type(error).__name__}", file=sys.stderr)
         warnings.append("Swarm Mix 路由暂不可用。")
         plan_available = False
         plan = {"recommendations": {}, "models": []}
     try:
-        catalog = [catalog_row(row) for row in read_catalog()]
+        catalog = (catalog_reader or read_catalog_rows)()
         catalog_available = True
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         warnings.append("Codex 模型目录暂不可用，目录状态显示为未知。")
@@ -185,10 +192,12 @@ def get_model_view(codex_home, *, author_family=None, min_context=0, refresh=Fal
                                    choose=choose if dispatch_id else None, capture=captured, **constraints)
     traces = {}
     for task, result in dispatches.items():
-        if task not in plan.get("task_profiles", {}) and task != "monitor":
+        profile = plan.get("task_profiles", {}).get("scout_daemon" if task == "monitor" else task)
+        if profile is None:
             continue
+        effort = result.get("effort") or constraints.get("requested_effort") or task_policy(task, profile)[1]
         traces[task] = journal.snapshot(plan, task, result, captured[task], context=context, min_context=min_context,
-                    catalog=catalog if catalog_available else None, effort=result.get("effort"),
+                    catalog=catalog if catalog_available else None, effort=effort,
                     family=constraints.get("family"), model=constraints.get("model"),
                     text_only=constraints.get("text_only"), scoped_tools=constraints.get("scoped_tools"),
                     exclude=constraints.get("exclude", ()), retry_of=retry_of)

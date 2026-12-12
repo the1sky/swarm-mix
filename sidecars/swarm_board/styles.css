@@ -9,13 +9,13 @@
   --sm-bg-fallback: #f8f9fb;
   --sm-card-fallback: #ffffff;
   --sm-fg-fallback: #14181f;
-  --sm-accent-tone: #0969da;
+  --sm-accent-tone: #074eaa;
 
   /* Semantic Model Tier Palette (Light defaults) */
   --sm-tier-l1: #b45309;
   --sm-tier-l2: #0369a1;
   --sm-tier-verify: #6d28d9;
-  --sm-tier-l3: #047857;
+  --sm-tier-l3: #045c43;
   --sm-scroll-thumb: #9aa3b2;
 
   @media (prefers-color-scheme: dark) {
@@ -76,7 +76,7 @@
   --sm-bg-fallback: #f8f9fb;
   --sm-card-fallback: #ffffff;
   --sm-fg-fallback: #14181f;
-  --sm-accent-tone: #0969da;
+  --sm-accent-tone: #074eaa;
   --sm-fg-2: #27303f;
   --sm-fg-muted: #4b5565;
   --sm-border: rgba(15, 23, 42, 0.13);
@@ -85,7 +85,7 @@
   --sm-tier-l1: #b45309;
   --sm-tier-l2: #0369a1;
   --sm-tier-verify: #6d28d9;
-  --sm-tier-l3: #047857;
+  --sm-tier-l3: #045c43;
   --sm-scroll-thumb: #9aa3b2;
 }
 
@@ -171,7 +171,7 @@ html, body {
 .swarm-title {
   margin: 0;
   color: var(--sm-fg);
-  font-size: 14px;
+  font-size: 17.5px;
   font-weight: 600;
   letter-spacing: -0.01em;
   white-space: nowrap;
@@ -439,7 +439,7 @@ button[role="tab"].tab-btn[aria-selected="true"] .tab-pill {
 }
 
 .kpi-label {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -463,7 +463,7 @@ button[role="tab"].tab-btn[aria-selected="true"] .tab-pill {
 
 .hit-badge {
   font-family: var(--sm-font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   padding: 1px 5px;
   border-radius: 4px;
@@ -497,7 +497,7 @@ button[role="tab"].tab-btn[aria-selected="true"] .tab-pill {
 
 .section-title {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--sm-fg);
 }
@@ -560,6 +560,7 @@ button[role="tab"].tab-btn[aria-selected="true"] .tab-pill {
 /* Responsive Container-Queried Tier Table */
 .table-wrapper {
   overflow: auto;
+  padding: 8px;
   max-inline-size: 100%;
   max-block-size: min(460px, 72vh);
   container-type: inline-size;
@@ -755,7 +756,7 @@ button[role="tab"].tab-btn[aria-selected="true"] .tab-pill {
 
 .badge-role,
 .badge-model {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 500;
   padding: 1px 6px;
   border-radius: 4px;
@@ -770,7 +771,7 @@ button[role="tab"].tab-btn[aria-selected="true"] .tab-pill {
 }
 
 .badge-shell {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 500;
   padding: 1px 5px;
   border-radius: 4px;
@@ -988,7 +989,7 @@ button[role="tab"].tab-btn[aria-selected="true"] .tab-pill {
 
 .pool-pill {
   font-family: var(--sm-font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   padding: 2px 6px;
   border-radius: 999px;
@@ -1061,7 +1062,7 @@ button[role="tab"].tab-btn[aria-selected="true"] .tab-pill {
 
 .chan-badge {
   font-family: var(--sm-font-mono);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   padding: 1px 5px;
   border-radius: 4px;
@@ -1092,7 +1093,7 @@ button[role="tab"].tab-btn[aria-selected="true"] .tab-pill {
   display: flex;
   justify-content: space-between;
   font-family: var(--sm-font-mono);
-  font-size: 10px;
+  font-size: 11px;
   color: var(--sm-fg-muted);
 }
 
@@ -1123,7 +1124,7 @@ button[role="tab"].tab-btn[aria-selected="true"] .tab-pill {
   padding-block-start: 5px;
   border-block-start: 1px dashed var(--sm-border);
   font-family: var(--sm-font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--sm-fg-muted);
 }
 
@@ -1137,7 +1138,7 @@ button[role="tab"].tab-btn[aria-selected="true"] .tab-pill {
 
 .cost-badge {
   font-family: var(--sm-font-mono);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   padding: 1px 5px;
   border-radius: 4px;

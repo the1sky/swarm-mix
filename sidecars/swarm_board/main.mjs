@@ -4,7 +4,7 @@
  * Read-only telemetry & live board server for Antigravity native Swarms,
  * plus cross-host multi-agent ledger inspection (Antigravity / Claude Code / Codex).
  */
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync, watchFile } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
@@ -1105,6 +1105,7 @@ function inspectViaPython(appData, host, targetId, fullSession) {
 // ---------------------------------------------------------------------------
 
 const app = new SidecarApp();
+const modelsRoot = join(PLUGIN_ROOT, 'platforms', 'codex', 'models');
 
 const STATIC_FILES = {
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
@@ -1125,6 +1126,34 @@ function currentAssetVersion() {
   } catch {
     return '1';
   }
+}
+
+// Keep the native board on its existing origin. The model view never
+// accepts commands, paths or execution flags from the web page.
+app.page('/models', () => {
+  const html = readFileSync(join(modelsRoot, 'index.html'), 'utf-8')
+    .replace('<html lang="zh-CN">', '<html lang="zh-CN" data-sidecar>')
+    .replace(/(href|src)="(styles.css|history.js|insights.js|app.js)"/g, '$1="/models/$2"')
+    .replace('<head>', '<head><script src="/preload.js"></script>')
+    .replace('<header class="top">', '<a href="/?tab=models" class="inline-link">返回 Swarm Mix</a><header class="top">');
+  return new Response(html, {contentType:'text/html; charset=utf-8', headers:NO_CACHE_HEADERS});
+});
+for (const file of ['styles.css', 'history.js', 'insights.js', 'app.js']) {
+  app.api('/models/' + file, () => new Response(readFileSync(join(modelsRoot, file), 'utf-8'), {
+    contentType: file.endsWith('.css') ? 'text/css; charset=utf-8' : 'application/javascript; charset=utf-8',
+    headers: NO_CACHE_HEADERS
+  }), 'GET');
+}
+for (const endpoint of ['models', 'simulate', 'trends', 'decision']) {
+  app.api('/models/api/' + endpoint, (data = {}) => new Promise(resolve => {
+    const child = execFile('python3', ['-B', join(modelsRoot, 'sidecar_read.py'), endpoint],
+      {timeout: 30000, maxBuffer: 16 * 1024 * 1024, encoding: 'utf-8'}, (err, result) => {
+        resolve(new Response(err ? '{}' : result, {status: err ? 503 : 200,
+          contentType:'application/json; charset=utf-8', headers:NO_CACHE_HEADERS}));
+      });
+    child.stdin.on('error', () => {});
+    child.stdin.end(JSON.stringify(data));
+  }), 'GET');
 }
 
 app.page('/', () => {

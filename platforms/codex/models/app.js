@@ -202,6 +202,7 @@ function renderCatalog(data) {
   }
   const search = byId("model-search").value.toLowerCase().trim();
   const models = data.catalog.filter(model => `${model.id} ${model.display_name || ""}`.toLowerCase().includes(search));
+  if(search) byId("catalog-summary").textContent="匹配 "+models.length+" / "+data.catalog.length+" 项";
   if (!models.length) list.append(empty(search ? "没有匹配的模型。" : "宿主目录当前为空。"));
   for (const model of models) {
     const row = el("article", "", "catalog-row");
@@ -222,31 +223,37 @@ async function refresh() {
   byId("refresh").textContent = "读取中…";
   try {
     byId("active-host").disabled=true;
-    const response = await fetch("api/models?host="+byId("active-host").value, { cache: "no-store" });
+    const response = await modelRequest("api/models?host="+byId("active-host").value, { cache: "no-store" });
     if (!response.ok) throw new Error("HTTP error");
-    snapshot = await response.json();
+    const next=await response.json();
+    if(next.host!==byId("active-host").value)throw Error("host");
+    snapshot = next;
     renderRoutes(snapshot, new Map(snapshot.catalog.map(model => [model.id, model])));
     renderRuns(snapshot);
     renderCatalog(snapshot);
-    await dispatchPanel.update(snapshot);
+    dispatchPanel.save({host:snapshot.host});
+    dispatchPanel.update(snapshot);
+    insights.update(snapshot);
     byId("notice").textContent = snapshot.warnings.join(" ");
     byId("notice").hidden = !snapshot.warnings.length;
     byId("checked-at").textContent = `更新于 ${timeFormat.format(new Date(snapshot.generated_at))}`;
     byId("checked-at").dateTime = snapshot.generated_at;
   } catch {
     byId("notice").hidden = false;
-    byId("notice").textContent = snapshot ? "刷新失败，页面保留上次读取的数据。" : "无法读取 Models 数据，请刷新重试。";
+    if(snapshot)byId("active-host").value=snapshot.host;
+    byId("notice").textContent = snapshot ? "刷新失败，仍显示 "+dispatchPanel.hostName(snapshot.host)+" 上次读取的数据。" : "无法读取 Models 数据，请刷新重试。";
   } finally {
     refreshing = false;
     byId("active-host").disabled=false;
     byId("refresh").disabled = false;
     byId("refresh").textContent = "刷新数据";
+    document.body.classList.remove("switching");
   }
 }
 
 byId("refresh").addEventListener("click", refresh);
-byId("active-host").value=new URLSearchParams(location.search).get("host")||"codex";
-byId("active-host").onchange=refresh;
+byId("active-host").value=dispatchPanel.state.host||new URLSearchParams(location.search).get("host")||"codex";
+byId("active-host").onchange=()=>{document.body.classList.add("switching");refresh()};
 byId("model-search").addEventListener("input", () => { if (snapshot) renderCatalog(snapshot); });
 setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 45000);
 refresh();

@@ -29,4 +29,4 @@ swarm-dispatch --host agy --task cross_verify --author-family google --run < app
 
 ## 观察与验收
 
-Antigravity 侧边栏 Models 可查看动态推荐、六项权重和样本。用 `swarm-models --host agy` 打开完整三端派单回放。真实验收使用 `swarm-router record` 并提供精确执行及产物 ID。用 `swarm-tokens --host agy --markdown` 查看消耗。
+Antigravity 侧边栏 Models 可查看动态推荐、六项权重和样本。选择「派单回放、评分模拟与变化」或运行 `swarm-models --host agy` 打开完整三端面板。真实验收由验收方通过 `swarm-router feedback` 绑定产物或使用 `swarm-router record` 提供精确执行及产物 ID。用 `swarm-tokens --host agy --markdown` 查看消耗。

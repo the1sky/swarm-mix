@@ -42,6 +42,7 @@ def files():
         "LICENSE",
         "README.md",
         "README.zh-CN.md",
+        "docs/feedback.md",
         "plugin.json",
         "install.sh",
         "install_hosts.py",

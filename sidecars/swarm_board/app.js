@@ -300,6 +300,7 @@
     hbtn.addEventListener('click', () => {
       const h = hbtn.getAttribute('data-cap-host') || 'agy';
       uiState.capHost = h;
+      $('full-models').href = '/models?host=' + encodeURIComponent(h);
       for (const b of document.querySelectorAll('.cap-host-btn')) {
         b.setAttribute('aria-pressed', b.getAttribute('data-cap-host') === h ? 'true' : 'false');
       }
@@ -788,5 +789,6 @@
     pollTimer = setTimeout(pollNow, nextDelay);
   }
 
+  if (params.get('tab') === 'models') selectTab('models', false);
   pollNow();
 })();

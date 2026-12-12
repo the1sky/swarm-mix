@@ -188,7 +188,7 @@ def estimate_cost_profile(vendor: str, tier: str, effort: str) -> Tuple[float, s
     return units, cost_tier
 
 
-def sync_discovered_registry(base_ids_meta: List[Tuple[str, str, str]], static_models: Dict[str, Any]) -> Dict[str, Any]:
+def sync_discovered_registry(base_ids_meta: List[Tuple[str, str, str]], static_models: Dict[str, Any], *, read_only=False) -> Dict[str, Any]:
     """Persist first-seen timestamps for auto-discovered models not listed in static `model_priors.json`."""
     reg_path = _discovered_registry_path()
     reg: Dict[str, Any] = {}
@@ -214,7 +214,7 @@ def sync_discovered_registry(base_ids_meta: List[Tuple[str, str, str]], static_m
                 "version": list(ver),
             }
             changed = True
-    if changed:
+    if changed and not read_only:
         try:
             reg_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = reg_path.with_suffix(".tmp")
@@ -300,7 +300,7 @@ def _load_agy_catalog_cache(is_native: bool) -> Optional[Dict[str, Any]]:
         return None
 
 
-def discover_agy_pool(agy_models_json: Optional[str], is_native: bool, refresh_agy: bool = False) -> Dict[str, Any]:
+def discover_agy_pool(agy_models_json: Optional[str], is_native: bool, refresh_agy: bool = False, *, read_only=False) -> Dict[str, Any]:
     """Discover Antigravity model pool from swarm(models) JSON, local cache, or `agy models` CLI."""
     entries: List[Dict[str, Any]] = []
     if agy_models_json:
@@ -324,7 +324,8 @@ def discover_agy_pool(agy_models_json: Optional[str], is_native: bool, refresh_a
                     "channel": "native" if is_native else "agy-cli",
                 })
             if entries:
-                _save_agy_catalog_cache("swarm_models_json", entries)
+                if not read_only:
+                    _save_agy_catalog_cache("swarm_models_json", entries)
                 return {"available": True, "source": "swarm_models_json", "models": entries}
         except Exception:
             pass
@@ -356,7 +357,8 @@ def discover_agy_pool(agy_models_json: Optional[str], is_native: bool, refresh_a
                         "channel": "native" if is_native else "agy-cli",
                     })
                 if entries:
-                    _save_agy_catalog_cache("agy_cli", entries)
+                    if not read_only:
+                        _save_agy_catalog_cache("agy_cli", entries)
                     return {"available": True, "source": "agy_cli", "models": entries}
         except (OSError, subprocess.SubprocessError):
             pass
@@ -654,6 +656,13 @@ def record_run(run_id, task, actual, effort, channel, status, *, finished=None, 
             if tuple(old) != values[1:6]:
                 raise ValueError("Conflicting execution ID")
         db.execute("INSERT OR IGNORE INTO attempts VALUES(?,?,?,?)", (run_id, decision, session, tokens))
+        if not cur.rowcount:
+            old = db.execute("SELECT decision,session FROM attempts WHERE run_id=?", (run_id,)).fetchone()
+            if any(saved is not None and incoming is not None and saved != incoming
+                   for saved, incoming in zip(old, (decision, session))):
+                raise ValueError("Conflicting dispatch linkage for execution")
+            db.execute("""UPDATE attempts SET decision=COALESCE(decision,?),session=COALESCE(session,?)
+                WHERE run_id=? AND (decision IS NULL OR session IS NULL)""", (decision, session, run_id))
         if steps:
             db.execute("INSERT OR IGNORE INTO tool_steps VALUES(?,?)", (run_id, json.dumps(steps)))
         return bool(cur.rowcount)
@@ -663,6 +672,7 @@ def confirm_run(run_id, artifact, verdict):
     if not artifact.strip():
         raise ValueError("Supply an immutable artifact ID")
     with evidence_db() as db:
+        db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
         if not row or row["status"] != "success":
             raise ValueError("Only a completed execution can be assessed")
@@ -674,6 +684,10 @@ def confirm_run(run_id, artifact, verdict):
             if (row["artifact"], row["verdict"]) != (artifact, verdict):
                 raise ValueError("Conflicting assessment")
             return False
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='quality_feedback'").fetchone():
+            bound = db.execute("SELECT 1 FROM quality_feedback WHERE run_id=?", (run_id,)).fetchone()
+            if bound:
+                raise ValueError("Use structured feedback for this bound artifact")
         db.execute("UPDATE runs SET artifact=?,verdict=?,confirmed=? WHERE run_id=?",
                    (artifact, verdict, time.time(), run_id))
         return True
@@ -822,9 +836,17 @@ def sync_codex():
         return
 
 
-def load_evidence():
+def load_evidence(*, read_only=False):
     groups = {}
-    with evidence_db() as db:
+    if read_only:
+        path = _state_dir() / "execution-v2.sqlite"
+        if not path.is_file():
+            return groups
+        connection = contextlib.closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True))
+    else:
+        connection = evidence_db()
+    with connection as db:
+        db.row_factory = sqlite3.Row
         for row in db.execute("SELECT * FROM runs WHERE finished>=? AND status!='cancelled' ORDER BY finished DESC",
                               (time.time() - 180 * 86400,)):
             key = (row["task"], row["actual"], row["effort"], row["channel"])
@@ -1165,18 +1187,19 @@ def compute_routing_plan(
     context=None,
     cli_execution=False,
     live_claude=None,
+    read_only=False,
 ) -> Dict[str, Any]:
     resolved_host = detect_current_host(host)
     priors_doc = load_priors()
-    if resolved_host == "codex":
+    if not read_only and resolved_host == "codex":
         sync_codex()
-    elif (SCRIPT_DIR/"native_evidence.py").is_file():
+    elif not read_only and (SCRIPT_DIR/"native_evidence.py").is_file():
         import sys as _sys
         if str(SCRIPT_DIR) not in _sys.path:
             _sys.path.insert(0,str(SCRIPT_DIR))
         from native_evidence import sync_pending
         sync_pending(resolved_host)
-    evidence = {key: rows for key,rows in load_evidence().items() if channel_host(key[3])==resolved_host}
+    evidence = {key: rows for key,rows in load_evidence(read_only=read_only).items() if channel_host(key[3])==resolved_host}
     now = time.time()
     native_channel = "native:" + resolved_host
     if resolved_host == "codex":
@@ -1196,7 +1219,7 @@ def compute_routing_plan(
     raw_candidates: List[Dict[str, Any]] = []
 
     if resolved_host == "agy":
-        p_agy = discover_agy_pool(agy_models_json, is_native=True, refresh_agy=refresh_agy)
+        p_agy = discover_agy_pool(agy_models_json, is_native=True, refresh_agy=refresh_agy, read_only=read_only)
         p_codex = discover_codex_pool(is_native=False)
         p_claude = discover_claude_pool(is_native=False)
         pools = {"agy": p_agy["source"], "codex": p_codex["source"], "claude_cli": p_claude["source"]}
@@ -1208,7 +1231,7 @@ def compute_routing_plan(
     elif resolved_host == "claude":
         p_claude = discover_claude_pool(is_native=True)
         p_codex = discover_codex_pool(is_native=False)
-        p_agy = discover_agy_pool(agy_models_json, is_native=False, refresh_agy=refresh_agy)
+        p_agy = discover_agy_pool(agy_models_json, is_native=False, refresh_agy=refresh_agy, read_only=read_only)
         pools = {"claude": p_claude["source"], "codex": p_codex["source"], "agy_cli": p_agy["source"]}
         raw_candidates.extend(p_claude["models"])
         if p_codex["available"]:
@@ -1219,7 +1242,7 @@ def compute_routing_plan(
     else:  # codex
         p_codex = discover_codex_pool(is_native=True)
         p_claude = discover_claude_pool(is_native=False)
-        p_agy = discover_agy_pool(agy_models_json, is_native=False, refresh_agy=refresh_agy)
+        p_agy = discover_agy_pool(agy_models_json, is_native=False, refresh_agy=refresh_agy, read_only=read_only)
         if live_agy is not None:
             quotas = {m["id"]: m.get("quota_pct") for m in p_agy["models"]}
             p_agy = {"source": "agy_live", "available": True, "models": [
@@ -1264,7 +1287,7 @@ def compute_routing_plan(
         else:
             v, t = infer_vendor_and_tier(b, c.get("priority"))
         cand_meta.append((b, v, t))
-    discovered_reg = sync_discovered_registry(cand_meta, static_cards)
+    discovered_reg = sync_discovered_registry(cand_meta, static_cards, read_only=read_only)
 
     scored_all = [score_candidate(c, priors_doc, discovered_reg) for c in raw_candidates]
 
@@ -1301,6 +1324,11 @@ def compute_routing_plan(
                 m["superseded_by"] = maj_info[1]
     for m in scored_all:
         slug = PAREN_EFFORT_RE.sub("", m["id"])
+        channel = execution_channel(native_channel[7:], slug) if m["channel"] == "native" else m["channel"]
+        if m["channel"] != "native" and resolved_host != "codex":
+            channel = resolved_host + ":" + m["channel"]
+        m["execution_channel"] = channel
+        m["identity"] = m["base_id"] if m["channel"] == "claude-cli" or channel == "native:claude" else slug
         if m["channel"] == "agy-cli" or (resolved_host == "codex" and slug.startswith("swarm/")):
             mid = m["id"] if m["channel"] == "agy-cli" else slug[6:] + "-" + m["effort"]
             if agy_cooling(mid):
@@ -1326,6 +1354,7 @@ def compute_routing_plan(
 
     recommendations: Dict[str, Any] = {}
     rankings = {}
+    policies = {}
     task_profiles = priors_doc.get("task_profiles") or {}
 
     context = context or {}
@@ -1340,6 +1369,8 @@ def compute_routing_plan(
         cfg = {**priors_doc.get("bayesian_config", {}), **tprof.get("feedback", {})}
         rows = [row for (task, *_), group in evidence.items() if task == task_key for row in group]
         policy = dimension_policy(tprof, context, rows, cfg, now, min_context)
+        policy["as_of"] = now
+        policies[task_key] = policy
         if context.get("deadline_seconds"):
             cfg["latency_seconds"] = context["deadline_seconds"]
         w = policy["weights"]
@@ -1364,12 +1395,7 @@ def compute_routing_plan(
 
             if need_hetero and (m["vendor"] == "other" or m["vendor"].removesuffix("-oss") == norm_author_vendor.removesuffix("-oss")):
                 continue
-            slug = PAREN_EFFORT_RE.sub("", m["id"])
-            channel = execution_channel(native_channel[7:], slug) if m["channel"] == "native" else m["channel"]
-            if m["channel"]!="native" and resolved_host!="codex":
-                channel = resolved_host+":"+m["channel"]
-            if m["channel"]=="claude-cli" or channel=="native:claude":
-                slug=m["base_id"]
+            slug, channel = m["identity"], m["execution_channel"]
             stats = adjustments(evidence.get((task_key, slug, m["effort"], channel), []), cfg, now)
             if stats["cooling"]:
                 continue
@@ -1443,6 +1469,7 @@ def compute_routing_plan(
         "new_models_detected": new_models,
         "recommendations": recommendations,
         "rankings": rankings,
+        "policies": policies,
         "task_profiles": task_profiles,
         "exploration": trial_policy,
         "models": unique_models,
@@ -1468,6 +1495,13 @@ def render_markdown(plan: Dict[str, Any]) -> str:
 
 def main(argv: Optional[List[str]] = None) -> int:
     raw_args = list(sys.argv[1:] if argv is None else argv)
+    if raw_args and raw_args[0] == "feedback":
+        if str(SCRIPT_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPT_DIR))
+        from feedback import main as feedback_main
+        return feedback_main(raw_args[1:], evidence_db, channel_host,
+                             lambda model: infer_vendor_and_tier(canonicalize_model_id(
+                                 model.removeprefix("swarm/"))[0])[0].removesuffix("-oss"))
     if raw_args and raw_args[0] == "record":
         rp = argparse.ArgumentParser(prog="swarm-router record")
         rp.add_argument("--run-id", required=True)

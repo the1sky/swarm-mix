@@ -72,7 +72,11 @@ npx skills add https://github.com/the1sky/swarm-mix --skill swarm-mix -g
 
 ---
 
-## Unified dispatch in 2.4.0
+## Unified dispatch in 2.5.0
+
+Run `swarm-models --host codex`, `swarm-models --host agy`, or `swarm-models --host claude` and open the private loopback URL. The same Models panel shows observed executions first, followed by the original decision and any verified feedback. Simulation uses native routing without starting an agent or consuming exploration slots. Directory and login probes may be cached for 15 seconds. The 7/30-day view compares saved scores by host, task, model, effort and channel. A change in task constraints can move the score even when model performance is unchanged.
+
+Trusted CI can bind an immutable artifact and mandatory checks with `swarm-router feedback bind` and submit them via `swarm-router feedback run`. See [feedback integration](docs/feedback.md).
 
 Run `./install.sh` from this checkout to sync the detected hosts, then `./install.sh --check` to compare their active installations. The installer backs up replaced files, keeps existing role files, and leaves provider selection unchanged. Use `--desktop-runtime` only to refresh a previously installed user gateway, and restart it when idle. Local CLI links depend on the checkout remaining present.
 

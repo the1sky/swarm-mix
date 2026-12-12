@@ -5,6 +5,8 @@ import argparse
 import json
 import os
 import secrets
+import sqlite3
+import subprocess
 import threading
 import time
 from http import HTTPStatus
@@ -21,6 +23,7 @@ HERE = Path(__file__).resolve().parent
 STATIC = {
     "": ("index.html", "text/html; charset=utf-8"),
     "app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "insights.js": ("insights.js", "text/javascript; charset=utf-8"),
     "history.js": ("history.js", "text/javascript; charset=utf-8"),
     "styles.css": ("styles.css", "text/css; charset=utf-8"),
 }
@@ -49,6 +52,14 @@ class ModelsServer(ThreadingHTTPServer):
 
 class ModelsHandler(BaseHTTPRequestHandler):
     def do_GET(self):
+        try:
+            self.handle_panel()
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except (OSError, RuntimeError, sqlite3.Error, subprocess.SubprocessError, ValueError):
+            self.send_error(HTTPStatus.SERVICE_UNAVAILABLE)
+
+    def handle_panel(self):
         path = urlsplit(self.path).path
         if self.headers.get("Host") != self.server.host or not path.startswith(self.server.prefix):
             self.send_error(HTTPStatus.NOT_FOUND)
@@ -60,6 +71,23 @@ class ModelsHandler(BaseHTTPRequestHandler):
             if host not in ("codex","agy","claude"):
                 return self.send_error(400)
             self.write_response(self.server.models(host), "application/json; charset=utf-8")
+        elif route in ("api/simulate", "api/trends"):
+            try:
+                params = dict(parse_qs(urlsplit(self.path).query, max_num_fields=12))
+                if any(len(v) != 1 or len(v[0]) > 80 for v in params.values()):
+                    return self.send_error(400)
+                args = {k: v[0] for k, v in params.items()}
+                if route == "api/simulate":
+                    from simulation import simulate
+                    result = simulate(self.server.session_root.parent, args)
+                else:
+                    from trends import report
+                    if set(args) != {"host", "task", "days"} or args["days"] not in ("7","30"):
+                        return self.send_error(400)
+                    result = report(args["host"], args["task"], int(args["days"]))
+            except ValueError:
+                return self.send_error(400)
+            self.write_response(json.dumps(result, ensure_ascii=False, allow_nan=False).encode(), "application/json; charset=utf-8")
         elif route.startswith("api/decision/"):
             from urllib.parse import unquote
             snap = read_snapshot(unquote(route[13:]))

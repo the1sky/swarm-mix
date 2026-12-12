@@ -7,45 +7,68 @@
   <title>Swarm Mix · Models</title>
   <link rel="stylesheet" href="styles.css">
   <script src="history.js" defer></script>
+  <script src="insights.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
   <main class="layout">
     <header class="top">
       <div>
-        <p class="brand"><span class="signal" aria-hidden="true"></span> Swarm Mix <span class="brand-divider">/</span> 2.4.0</p>
+        <p class="brand"><span class="signal" aria-hidden="true"></span> Swarm Mix <span class="brand-divider">/</span> 2.5.0</p>
         <h1>Models</h1>
       </div>
-      <div class="host-controls"><label>预检宿主<select id="active-host"><option value="codex">Codex</option><option value="agy">Antigravity</option><option value="claude">Claude Code</option></select></label>
+      <div class="host-controls"><label id="host-scope">当前宿主<select id="active-host"><option value="codex">Codex</option><option value="agy">Antigravity</option><option value="claude">Claude Code</option></select></label>
       <button type="button" id="refresh">刷新数据</button></div>
     </header>
     <nav aria-label="面板视图">
-      <a href="#history">派单回放</a><a href="#routes">实时预检</a><a href="#runs">会话实单</a><a href="#catalog">模型目录</a>
+      <a href="#history">派单回放</a><a href="#routes">评分模拟</a><a href="#trends">评分变化</a><a href="#runs">会话执行</a><a href="#catalog">模型目录</a>
     </nav>
     <p class="notice" id="notice" role="status">正在读取 Swarm Mix 路由、Codex 目录和本机实单记录…</p>
 
     <section id="history">
       <header class="section-header"><h2>派单回放</h2><span class="section-meta" id="history-count"></span></header>
+      <details id="filter-panel"><summary id="filter-summary">筛选</summary>
       <div class="filters">
         <label>派单宿主<select id="host-filter"><option value="">全部宿主</option><option value="codex">Codex</option><option value="agy">Antigravity</option><option value="claude">Claude Code</option></select></label>
         <label>会话<select id="session-filter"></select></label>
         <label>任务<select id="task-filter"></select></label>
-        <label>执行日期<input type="date" id="day-filter"></label>
+        <label>派单日期<input type="date" id="day-filter"></label>
         <button id="clear-filter">重置</button>
-      </div>
+      </div></details>
       <label class="chooser">派单时间与模型<select id="decision-filter"></select></label>
       <div id="history-view" aria-live="polite"></div>
     </section>
     <section id="routes" hidden aria-labelledby="routes-heading">
-      <header class="section-header"><h2 id="routes-heading">实时预检</h2><span class="section-meta" id="route-summary"></span></header>
-      <label class="chooser">当前目录 · 未发起调用<select id="preview-filter"></select></label>
+      <header class="section-header"><h2 id="routes-heading">评分模拟</h2><span class="section-meta">实时预检 · 不派单，不占试用名额</span></header>
+      <form id="scenario" autocomplete="off">
+        <label>任务<select name="task" id="preview-filter"></select></label>
+        <label>风险<select name="risk"><option value="low">低风险</option><option selected value="normal">一般风险</option><option value="high">高风险</option></select></label>
+        <label>复杂度（0–1）<input name="complexity" type="number" placeholder="按任务推断" step="any" min="0" max="1"></label>
+        <label>目标耗时（秒）<input name="deadline_seconds" type="number" placeholder="不限" min="0.01" step="any"></label>
+        <label>成本上限（相对单位）<input name="max_cost_units" type="number" placeholder="不限" min="0.000001" step="any"></label>
+        <label>最小上下文（tokens）<input name="min_context" type="number" placeholder="不限" min="0" step="1"></label>
+        <label id="tool-scope" hidden>任务权限<select name="scope" disabled><option value="native">常规原生工具</option><option value="text">独立文本</option><option value="scoped">限定工具范围</option></select></label>
+        <label id="author" hidden>原作者家族<select disabled name="author_family"><option value="">按宿主推断</option><option value="openai">OpenAI</option><option value="google">Google</option><option value="anthropic">Anthropic</option><option value="deepseek">DeepSeek</option></select></label>
+        <div class="actions"><button type="submit">重新计算</button><button type="reset" class="plain">重置条件</button></div>
+      </form>
+      <p id="sim-status" class="caption" role="status"></p>
       <div id="preview-view"></div>
-      <h2>所有任务建议</h2>
+      <details id="defaults"><summary>默认条件下的所有任务建议 <span class="section-meta" id="route-summary"></span></summary>
       <div id="route-list" class="routes"></div>
+      </details>
+    </section>
+    <section id="trends" hidden>
+      <header class="section-header"><h2>评分变化</h2><span class="section-meta">按派单时的快照比较 · UTC 自然日</span></header>
+      <div class="trend-controls">
+        <label>任务<select id="trend-task"></select></label>
+        <label>统计窗口<select id="period"><option value="7">近 7 天</option><option value="30">近 30 天</option></select></label>
+        <label>模型、档位与通道<select id="trend-model"></select></label>
+      </div>
+      <div id="trend-view" aria-live="polite"></div>
     </section>
 
     <section id="runs" hidden aria-labelledby="runs-heading">
-      <header class="section-header"><h2 id="runs-heading">实际派单</h2><span class="section-meta" id="run-summary"></span></header>
+      <header class="section-header"><h2 id="runs-heading">会话执行</h2><span class="section-meta" id="run-summary"></span></header>
       <div id="run-list" class="runs"></div>
     </section>
 

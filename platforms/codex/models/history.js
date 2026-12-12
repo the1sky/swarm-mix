@@ -1,4 +1,13 @@
 "use strict";
+// Antigravity provides a host-scoped fetch bridge. The desktop server uses
+// relative paths so the private session prefix stays in the browser.
+function modelRequest(path,options){
+  if(document.documentElement.hasAttribute("data-sidecar")){
+    const fetcher=window.sidecar?.fetch?.bind(window.sidecar)||fetch;
+    return fetcher("/models/"+path,options);
+  }
+  return fetch(path,options);
+}
 const dispatchPanel = (() => {
   const $ = id => document.getElementById(id);
   const make = (tag, text, cls) => {
@@ -26,42 +35,76 @@ const dispatchPanel = (() => {
     select.replaceChildren(...rows.map(([key,title])=>new Option(title,key)));
     if (rows.some(r=>r[0]===saved)) select.value=saved;
   };
-  let data, serial=0, lastKey="", lastPreview="";
+  let data, serial=0, lastKey="", pending=null;
+  const cache = new Map(), filters=["host-filter","session-filter","task-filter","day-filter"];
+  const storageKey = "models:"+location.pathname+location.search;
+  const state = (()=>{try{return JSON.parse(sessionStorage.getItem(storageKey))||{}}catch{return {}}})();
+  function save(values){
+    Object.assign(state,values);
+    try{sessionStorage.setItem(storageKey, JSON.stringify(state))}catch{/* private browsing */}
+  }
+  $("filter-panel").open=matchMedia("(min-width:681px)").matches;
+  document.addEventListener("keydown",e=>{
+    if(e.key!=="Escape")return;
+    const detail=e.target.closest("details[open]");
+    if(detail){detail.open=false;detail.querySelector("summary").focus();return}
+    const button=e.target.closest(".model-toggle[aria-expanded=true]");
+    if(button)button.click();
+  });
   function navigate() {
-    const pages=["history","routes","runs","catalog"];
+    const pages=["history","routes","trends","runs","catalog"];
     const view=pages.includes(location.hash.slice(1)) ? location.hash.slice(1) : "history";
     for (const id of pages) {
       $(id).hidden=view!==id;
       document.querySelector('nav a[href="#'+id+'"]').setAttribute("aria-current",view===id?"page":"false");
     }
+    $("host-scope").hidden=view==="history";
+    if(data)insights.activate(view);
     window.scrollTo(0,0);
   }
   window.addEventListener("hashchange",navigate);
   navigate();
   function linkRun(target,label) {
     const button=make("button",label,"inline-link");
-    button.onclick=()=>{ reset(); $("decision-filter").value=target; show(); };
+    button.onclick=()=>{reset(target);$("decision-filter").focus()};
     return button;
   }
-  function execution(entry) {
+  function execution(entry,s) {
     const box=make("div",null,"attempts");
-    if (!entry.attempts.length) box.append(line("已保存决策，尚未匹配到执行记录。"));
-    for (const r of entry.attempts) {
+    if (!entry.attempts.length) box.append(line("待关联执行 · 已保存派单计划，尚无执行证据。"));
+    for (const [i,r] of [...entry.attempts].reverse().entries()) {
+      const attempt=make("div",null,"outcome");
       const row=make("div",null,"attempt");
-      row.append(make("strong",status[r.status]||r.status,r.status==="success"?"ok":"warning"),
-                 make("code",r.actual+" · "+r.effort),make("span",r.elapsed==null?"耗时未知":number(r.elapsed,3)+" 秒"));
-      box.append(row, line([r.channel, r.tokens==null?"Token 未采集":r.tokens.toLocaleString()+" tokens",
-        r.cost==null?"费用未知":"$"+number(r.cost,6),quality[r.verdict]||"质量未确认"].join("  ·  ")));
-      if (r.planned && r.planned!==r.actual) box.append(line("计划与实派不同 · "+r.planned+" → "+r.actual,"warning"));
+      row.append(make("strong",i?"此前尝试":"实际执行"),make("strong",status[r.status]||r.status,r.status==="success"?"ok":"warning"),
+                 make("span",r.elapsed==null?"耗时未知":number(r.elapsed,3)+" 秒"));
+      const hero=make("div",null,"result-model");
+      hero.append(make("code",r.actual,"chosen-name"),line([
+        r.effort && r.effort!=="unknown"?r.effort:"档位未知",quality[r.verdict]||"质量未验收",
+        r.tokens==null?"Token 未采集":r.tokens.toLocaleString()+" tokens",
+        r.cost==null?"费用未知":"$"+number(r.cost,6)
+      ].join("  ·  ")));
+      attempt.append(row,hero);
+      if (r.planned && r.planned!==r.actual) attempt.append(line("计划与实派不同 · "+r.planned+" → "+r.actual,"warning mismatch"));
+      const plan=s?.rows.find(item=>item.rank && item.id===s.selected);
+      if(plan?.execution_channel && r.channel!==plan.execution_channel){
+        attempt.append(line("计划通道 "+plan.execution_channel+" · 实际 "+r.channel+"，历史表现分开统计。","caption"));
+      }
+      if (r.feedback) {
+        const checks=r.feedback.checks.map(c=>({build:"构建",test:"测试",review:"审查"}[c.kind]||"检查")+
+          ({passed:"通过",failed:"失败",unknown:"未知"}[c.status]||"未知"));
+        attempt.append(line([r.feedback.source==="ci"?"CI 验收":"独立验收",...checks].join(" · "),"reason"));
+      }
+      box.append(attempt);
       const inWindow=Date.now()/1000-r.finished<180*86400 && r.status!=="cancelled";
       const note=r.task==="transport_smoke"?"仅计入连通性测试，不参与业务任务排名":
         !inWindow?"不在当前统计窗口内":r.verdict?"可靠性与已确认质量可用于后续同类评分":
         r.status==="success"?"可用于后续可靠性与耗时校准，未计入质量":"记录通道可靠性，未计入质量";
-      box.append(line(note+"  ·  "+stamp(r.finished)));
+      const info=make("details");
+      info.append(make("summary","反馈与执行编号"),line(r.channel+"  ·  "+stamp(r.finished)),line(note));
       if(r.effect){
         const effect=Object.entries(r.effect).filter(([,v])=>v!==0)
           .map(([k,v])=>names[k]+" "+(v>0?"+":"")+number(v,6)).join(" · ");
-        box.append(line("本条记录对当前同类指标的影响（加权前）  "+(effect||"暂无变化")));
+        info.append(line("本条记录对当前同类指标的影响（加权前）  "+(effect||"暂无变化")));
       }
       if(r.steps?.length){
         const tools=make("details");
@@ -71,9 +114,9 @@ const dispatchPanel = (() => {
           step.exit_code!=null?"退出码 "+step.exit_code:null,step.seconds!=null?step.seconds+" 秒":null].filter(Boolean).join("  ·  "))));
         box.append(tools);
       }
-      const detail=make("details"); detail.append(make("summary","执行编号"),make("code",r.run_id));
-      if (r.retry_of) detail.append(line("重试来源 "+r.retry_of));
-      box.append(detail);
+      info.append(make("code",r.run_id));
+      if (r.retry_of) info.append(line("重试来源 "+r.retry_of));
+      box.append(info);
       if (r.previous) {
         const prev=data.history.find(item=>item.id===r.previous);
         const attempt=prev?.attempts.find(a=>a.run_id===r.retry_of);
@@ -91,7 +134,7 @@ const dispatchPanel = (() => {
     box.append(make("h3","本次决策权重"),line([
       ({low:"低风险",normal:"一般风险",high:"高风险"})[a.risk],"复杂度 "+a.complexity,
       a.deadline_seconds?"目标 "+a.deadline_seconds+" 秒":"未设时限",
-      a.max_cost_units?"相对成本上限 "+a.max_cost_units:"未设成本上限",a.min_context?"最少 "+a.min_context+" 上下文":null
+      a.max_cost_units!=null?"相对成本上限 "+a.max_cost_units:"未设成本上限",a.min_context?"最少 "+a.min_context+" 上下文":null
     ].filter(Boolean).join("  ·  ")));
     const grid=make("div",null,"weight-grid");
     for (const [k,v] of Object.entries(p.weights)) {
@@ -126,7 +169,11 @@ const dispatchPanel = (() => {
     table.append(head);
     for(const [k,name] of Object.entries(names)){
       const tr=make("tr");
-      for(const val of [name,inputs[k],number(r.normalized[k],5),pct(s.policy.weights[k]),String(r.components[k])]) tr.append(make("td",val));
+      for(const val of [name,inputs[k],number(r.normalized[k],5),pct(s.policy.weights[k]),String(r.components[k])]){
+        const td=make("td",val);
+        td.dataset.label=head.children[tr.childElementCount].textContent;
+        tr.append(td);
+      }
       table.append(tr);
     }
     const wrap=make("div",null,"scroll-table"); wrap.append(table);
@@ -138,9 +185,9 @@ const dispatchPanel = (() => {
   }
   function comparison(s) {
     const group=make("div",null,"comparison"), valid=s.rows.filter(r=>r.rank), excluded=s.rows.filter(r=>!r.rank);
-    group.append(make("h3","候选对比 · "+valid.length+" 个入围"),line("各列为加权贡献。展开模型可核对原始值、归一分和历史数据。"));
+    group.append(make("h3","候选对比 · "+valid.length+" 个入围"),line("分项为加权贡献 · 选择模型查看评分明细"));
     function table(rows,filtered){
-      const wrap=make("div",null,"scroll-table"), t=make("table",null,"compare-table"), head=make("tr");
+      const wrap=make("div",null,"scroll-table"), t=make("table",null,filtered?"compare-table dropped":"compare-table ranked"), head=make("tr");
       const labels=filtered?["模型与档位","通道","筛除原因"]:["排名 / 模型与档位","总分",...Object.values(names),"执行 / 验收"];
       for (const label of labels) head.append(make("th",label));
       t.append(head);
@@ -171,77 +218,120 @@ const dispatchPanel = (() => {
     const runner=s.rows.find(r=>r.rank && r!==selected);
     const basis={pinned:"明确指定",trial:"新模型试用",constrained:"约束筛选后排名第一",ranked:"综合评分第一"};
     const heading=make("div",null,"decision-head");
-    heading.append(make("span",entry?"历史快照":"实时预检","tag"),make("span",task(s.task)),make("span",hostName(s.host)+(s.external?" · CLI 调用":s.scoped_tools?" · 限定工具":" · 原生派单")));
-    block.append(heading,make("h3",s.selected||"无合格模型","chosen-name"));
+    heading.append(make("span",entry?"历史快照":"实时预检","tag"),make("span",task(s.task)),make("span",hostName(s.host)+(s.external?" · CLI 调用":s.scoped_tools?" · 限定工具":s.text_only?" · 独立文本":" · 原生派单")));
+    block.append(heading,make("h3",(entry?"计划模型  ":"")+(s.selected||"无合格模型"),entry?.attempts.length?"planned":"chosen-name"));
     if(selected){
-      block.append(line([basis[s.basis],selected.channel,"得分 "+selected.score, s.recommended!==s.selected?"路由首选 "+s.recommended:null].filter(Boolean).join("  ·  "),"reason"));
+      block.append(line([basis[s.basis],selected.channel,"综合分 "+selected.score].filter(Boolean).join("  ·  "),"reason"));
+      if(s.recommended && s.recommended!==s.selected) block.append(line("路由推荐  "+s.recommended));
       if(runner){
         const delta=selected.score-runner.score;
         const f=Object.keys(names).sort((a,b)=>Math.abs(selected.components[b]-runner.components[b])-Math.abs(selected.components[a]-runner.components[a]))[0];
         const gap=selected.components[f]-runner.components[f];
         block.append(line("与 "+runner.id+" 相比，总分差 "+(delta>0?"+":"")+number(delta,6)+"，差异最大的是"+names[f]+"（"+(gap>0?"+":"")+number(gap,6)+"）。"));
       }
-      const tr=s.trial;
-      const stage=tr.trial?"本次获得试用名额":selected.samples?"已有实际样本":selected.prior_trials?"曾获试用名额":"暂无同类执行样本";
-      block.append(line([stage,selected.prior_trials!=null?"此前试用派单 "+selected.prior_trials+" 次":null,
-       "同类执行 "+selected.samples+" 次","质量确认 "+selected.assessed+" 次",
+      const tr=s.trial||{};
+      const stage=tr.trial?"本次获得试用名额":selected.samples?null:selected.prior_trials?"曾获试用名额":"暂无同类执行样本";
+      block.append(line([stage,selected.prior_trials!=null?"此前试用 "+selected.prior_trials+" 次":null,
+       selected.samples?"同类执行 "+selected.samples+" 次 · 已验收 "+selected.assessed+" 次":null,
        tr.interval?"每 "+tr.interval+" 次预留 1 次 · 本轮序号 "+tr.eligible_dispatch+" · 队列 "+tr.queue_length+" · 今日剩余 "+tr.remaining_today:null,
        tr.reason==="budget_exhausted"?"试用预算已用完":null].filter(Boolean).join("  ·  ")));
     }
     return block;
   }
   function render(container,entry,s){
-    container.replaceChildren();
-    if(entry) container.append(line(stamp(entry.created)+"  ·  "+entry.id+"  ·  会话 "+(entry.session||"未采集"),"metadata"));
-    if(s) container.append(describe(s,entry));
-    else container.append(line("历史决策快照未采集。仅展示执行事实，不套用当前权重。","empty-state"));
-    if(entry) container.append(execution(entry));
-    if(s) container.append(weightView(s),comparison(s));
+    const content=document.createDocumentFragment();
+    if(entry) content.append(execution(entry,s));
+    if(s) content.append(describe(s,entry));
+    else content.append(line("历史决策快照未采集。仅展示执行事实，不套用当前权重。","empty-state"));
+    if(entry){
+      const meta=make("details",null,"metadata");
+      meta.append(make("summary","派单与会话编号"),line(stamp(entry.created)+" · "+entry.id+" · 会话 "+(entry.session||"未采集")));
+      content.append(meta);
+    }
+    if(s) content.append(weightView(s),comparison(s));
+    container.replaceChildren(content);
   }
   async function show(){
     const id=$("decision-filter").value;
     const entry=data.history.find(x=>x.id===id);
     const key=JSON.stringify(entry)||"none";
-    if(key===lastKey)return;
     const rev=++serial;
+    pending?.abort();
+    save(Object.fromEntries([...filters,"decision-filter"].map(f=>[f,$(f).value])));
+    if(key===lastKey)return;
     const node=$("history-view");
-    if(!entry){node.replaceChildren(line("当前筛选条件下暂无派单。","empty-state"));lastKey=key;return;}
-    let snap=null;
-    if(!entry.legacy){
-      node.replaceChildren(line("正在读取派单时保存的快照…"));
-      const response=await fetch("api/decision/"+encodeURIComponent(id),{cache:"no-store"});
-      if(!response.ok)throw Error("history");
-      snap=await response.json();
+    lastKey="";
+    node.removeAttribute("aria-busy");
+    if(!entry){
+      node.replaceChildren(line("当前筛选条件下暂无派单。","empty-state"));
+      lastKey=key;
+      return;
     }
-    if(rev===serial){render(node,entry,snap);lastKey=key;}
+    const request=new AbortController();
+    pending=request;
+    const timeout=setTimeout(()=>request.abort(),15000);
+    try{
+      let snap=cache.get(id);
+      if(!entry.legacy && !snap){
+        node.setAttribute("aria-busy","true");
+        node.replaceChildren(line("正在读取派单快照…"));
+        const path=document.documentElement.hasAttribute("data-sidecar")?"api/decision?key=":"api/decision/";
+        const response=await modelRequest(path+encodeURIComponent(id),{cache:"no-store",signal:request.signal});
+        if(!response.ok)throw Error("history");
+        snap=await response.json();
+        if(!snap || snap.task!==entry.task || (snap.host||"codex")!==entry.host || snap.selected!==entry.model)
+          throw Error("mismatched snapshot");
+      }
+      if(rev!==serial || $("decision-filter").value!==id)return;
+      render(node,entry,snap);
+      if(snap){
+        if(cache.size>=12)cache.delete(cache.keys().next().value);
+        cache.set(id,snap);
+      }
+      lastKey=key;
+    }catch{
+      if(rev!==serial)return;
+      cache.delete(id);
+      const retry=make("button","重试这笔派单");
+      retry.onclick=()=>{retry.disabled=true;show()};
+      node.replaceChildren(line("无法读取 "+stamp(entry.created)+" 的派单快照，请重试。","warning"),retry);
+    }finally{
+      clearTimeout(timeout);
+      if(rev===serial){pending=null;node.removeAttribute("aria-busy")}
+    }
   }
-  function filter(){
-    const session=$("session-filter").value, target=$("task-filter").value, day=$("day-filter").value;
-    const host=$("host-filter").value;
+  function filter(targetId){
+    const [host,session,target,day]=filters.map(f=>$(f).value);
     const rows=data.history.filter(x=>(!host||x.host===host)&&(!session||(x.session||"unknown")===session)&&(!target||x.task===target)&&(!day||localDay(x.created)===day));
     $("history-count").textContent=rows.length+" / "+data.history.length+" 条记录";
-    choose($("decision-filter"),rows.map(x=>[x.id,[stamp(x.created),hostName(x.host),task(x.task),x.model,x.trial?"试用":null,x.legacy?"未采集快照":null].filter(Boolean).join(" · ")]));
+    $("filter-summary").textContent=["筛选",host&&hostName(host),session&&"指定会话",target&&task(target),day].filter(Boolean).join(" · ");
+    const menu=$("decision-filter");
+    choose(menu,rows.map(x=>[x.id,[stamp(x.created),hostName(x.host),task(x.task),x.model,x.trial?"试用":null,x.legacy?"未采集快照":null].filter(Boolean).join(" · ")]));
+    menu.disabled=!rows.length;
+    if(targetId && rows.some(x=>x.id===targetId))menu.value=targetId;
+    else if(targetId && !data.history.some(x=>x.id===targetId)){
+      menu.add(new Option("原记录已不可用，请重新选择",""),0);
+      menu.value="";
+    }
     return show();
   }
-  function reset(){
-    for(const f of ["host-filter","session-filter","task-filter","day-filter"]) $(f).value="";
-    return filter();
+  function reset(target){
+    for(const f of filters)$(f).value="";
+    return filter(target);
   }
-  function preview(){
-    const p=data.previews[$("preview-filter").value];if(!p){lastPreview="";$("preview-view").replaceChildren(line("未找到可用的原生派单通道。"));return;}
-    const key=JSON.stringify(p);
-    if(key!==lastPreview){render($("preview-view"),null,p);lastPreview=key;}
-  }
-  for(const f of ["host-filter","session-filter","task-filter","day-filter"]) $(f).onchange=filter;
-  $("clear-filter").onclick=reset;$("decision-filter").onchange=show;$("preview-filter").onchange=preview;
-  return {async update(next){
+  for(const f of filters)$(f).onchange=()=>filter();
+  $("clear-filter").onclick=()=>reset();
+  $("decision-filter").onchange=show;
+  return {render,task,choose,state,save,stamp,names,number,pct,quality,make,line,hostName,update(next){
     const initial=!data;
+    const old=initial?state["decision-filter"]:$("decision-filter").value;
     data=next;
     choose($("session-filter"),[["","全部会话"],...[...new Set(data.history.map(i=>i.session||"unknown"))].map(x=>[x,x==="unknown"?"未采集":x.slice(0,13)])]);
     choose($("task-filter"),[["","全部任务"],...[...new Set(data.history.map(i=>i.task))].map(x=>[x,task(x)])]);
-    choose($("preview-filter"),Object.keys(data.previews).map(x=>[x,task(x)]));
-    if(initial && data.previews.frontend_ui)$("preview-filter").value="frontend_ui";
-    if(initial && !data.history.length && !location.hash)location.hash="routes";
-    preview();await filter();
+    if(initial){
+      for(const f of filters)if(state[f])$(f).value=state[f];
+      if(!data.history.length && !location.hash)location.hash="routes";
+    }
+    filter(old);
   }};
 })();
