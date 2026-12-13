@@ -32,6 +32,8 @@ def read(endpoint, query):
 
 
 def _worker_loop():
+    proto_out = sys.stdout
+    sys.stdout = sys.stderr
     for raw in sys.stdin:
         line = raw.strip()
         if not line:
@@ -46,8 +48,8 @@ def _worker_loop():
             out = {"id": req_id, "ok": True, "body": json.dumps(payload, allow_nan=False)}
         except Exception as exc:
             out = {"id": req_id, "ok": False, "error": str(exc)}
-        sys.stdout.write(json.dumps(out, allow_nan=False) + "\n")
-        sys.stdout.flush()
+        proto_out.write(json.dumps(out, allow_nan=False) + "\n")
+        proto_out.flush()
 
 
 if __name__ == "__main__":

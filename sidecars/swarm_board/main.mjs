@@ -302,6 +302,13 @@ function parseTranscriptFile(filePath) {
         lastUserStep !== null && (!prevRun || lastUserStep > prevRun.lastToolStep)
           ? lastUserStep
           : stepIdx;
+      if (prevRun && prevRun.endStep === null) {
+        if (startStep !== null && (prevRun.startStep === null || startStep > prevRun.startStep)) {
+          prevRun.endStep = startStep - 1;
+        } else if (prevRun.lastToolStep !== null) {
+          prevRun.endStep = prevRun.lastToolStep;
+        }
+      }
       const run = {
         index: rawRuns.length + 1,
         id: `run-${rawRuns.length + 1}`,
@@ -757,32 +764,20 @@ function resolveSwarmRuns(roster, board, parentTp) {
       messages: [...(board.messages || [])],
     });
   } else {
-    // Map direct workers -> run index (latest wins if a worker name was reused)
-    const workerToRun = new Map();
+    // Map direct workers -> all run indices they appeared in (handles reused worker names across runs)
+    const workerToRuns = new Map();
+    const addWorkerRun = (w, idx) => {
+      const list = workerToRuns.get(w);
+      if (!list) workerToRuns.set(w, [idx]);
+      else if (!list.includes(idx)) list.push(idx);
+    };
     for (let i = 0; i < runs.length; i++) {
       for (const w of runs[i].workerSet) {
-        workerToRun.set(w, i);
+        addWorkerRun(w, i);
       }
     }
 
-    // Resolve nested helper workers transitively via members[w].added_by
-    const resolveOwnerRun = (name, depth = 0) => {
-      if (workerToRun.has(name)) return workerToRun.get(name);
-      if (depth > 8) return -1;
-      const parentName = members[name]?.added_by;
-      if (!parentName || parentName === 'coordinator' || parentName === name) return -1;
-      const idx = resolveOwnerRun(parentName, depth + 1);
-      if (idx >= 0) {
-        workerToRun.set(name, idx);
-        runs[idx].workerSet.add(name);
-      }
-      return idx;
-    };
-    for (const w of workerNames) {
-      resolveOwnerRun(w);
-    }
-
-    // Assign any remaining unmatched workers by first board mention/post timestamp
+    // Track first board mention/post timestamp per worker for helper/unmatched disambiguation
     const firstPostMsByWorker = new Map();
     for (const m of board.messages || []) {
       const ms = parseBoardTimeMs(m.time);
@@ -794,36 +789,73 @@ function resolveSwarmRuns(roster, board, parentTp) {
         if (!firstPostMsByWorker.has(target)) firstPostMsByWorker.set(target, ms);
       }
     }
-    const pickRunByTime = (ms) => {
-      if (!ms) return runs.length - 1;
-      let chosen = 0;
-      for (let i = 0; i < runs.length; i++) {
-        if (runs[i].startMs && ms >= runs[i].startMs - 15000) chosen = i;
+
+    const pickFromCandidates = (candidates, ms) => {
+      if (!candidates || !candidates.length) return -1;
+      if (candidates.length === 1) return candidates[0];
+      if (!ms) return candidates[candidates.length - 1];
+      let chosen = candidates[0];
+      for (let k = 1; k < candidates.length; k++) {
+        const idx = candidates[k];
+        const nextStart = runs[idx].startMs;
+        if (!nextStart) continue;
+        const prevEnd = runs[chosen].endMs || 0;
+        let tol = 2000;
+        if (prevEnd > 0) {
+          tol = prevEnd < nextStart ? Math.min(2000, Math.floor((nextStart - prevEnd) / 2)) : 0;
+        }
+        if (ms >= nextStart - tol) chosen = idx;
       }
       return chosen;
     };
+    const allRunIndices = runs.map((_, i) => i);
+    const pickRunByTime = (ms) => pickFromCandidates(allRunIndices, ms);
+
+    // Resolve nested helper workers transitively via members[w].added_by
+    const resolveOwnerRuns = (name, depth = 0) => {
+      if (workerToRuns.has(name)) return workerToRuns.get(name);
+      if (depth > 8) return null;
+      const parentName = members[name]?.added_by;
+      if (!parentName || parentName === 'coordinator' || parentName === name) return null;
+      const parentRuns = resolveOwnerRuns(parentName, depth + 1);
+      if (parentRuns && parentRuns.length) {
+        const chosen = pickFromCandidates(parentRuns, firstPostMsByWorker.get(name) || 0);
+        if (chosen >= 0) {
+          addWorkerRun(name, chosen);
+          runs[chosen].workerSet.add(name);
+          return workerToRuns.get(name);
+        }
+      }
+      return null;
+    };
     for (const w of workerNames) {
-      if (!workerToRun.has(w)) {
+      resolveOwnerRuns(w);
+    }
+
+    // Assign any remaining unmatched workers by first board mention/post timestamp
+    for (const w of workerNames) {
+      if (!workerToRuns.has(w)) {
         const idx = pickRunByTime(firstPostMsByWorker.get(w) || 0);
-        workerToRun.set(w, idx);
+        addWorkerRun(w, idx);
         runs[idx].workerSet.add(w);
       }
     }
 
     // Partition board messages into their respective run
     for (const m of board.messages || []) {
+      const ms = parseBoardTimeMs(m.time);
       let idx = -1;
-      if (m.agent !== 'coordinator' && workerToRun.has(m.agent)) {
-        idx = workerToRun.get(m.agent);
+      if (m.agent !== 'coordinator' && workerToRuns.has(m.agent)) {
+        idx = pickFromCandidates(workerToRuns.get(m.agent), ms);
       } else {
         for (const t of m.mentions || []) {
-          if (workerToRun.has(t)) {
-            idx = workerToRun.get(t);
+          if (workerToRuns.has(t)) {
+            idx = pickFromCandidates(workerToRuns.get(t), ms);
             break;
           }
         }
       }
-      if (idx < 0) idx = pickRunByTime(parseBoardTimeMs(m.time));
+      if (idx < 0) idx = pickRunByTime(ms);
       runs[idx].messages.push(m);
     }
   }
@@ -1476,8 +1508,10 @@ function currentAssetVersion() {
 // Reusable warm Python workers for /models/api/* (keeps imports & simulation._PROBES hot
 // and separates fast reads from slow live-probe simulations).
 class SidecarReadWorker {
-  constructor(name) {
+  constructor(name, opts = {}) {
     this.name = name;
+    this.command = opts.command || 'python3';
+    this.args = opts.args || ['-B', join(modelsRoot, 'sidecar_read.py'), '--worker'];
     this.proc = null;
     this.buf = '';
     this.nextId = 1;
@@ -1485,25 +1519,36 @@ class SidecarReadWorker {
     this.active = null;
   }
 
+  _failActive(child, err) {
+    if (this.proc !== child) return;
+    this.proc = null;
+    this.buf = '';
+    if (this.active) {
+      const cur = this.active;
+      this.active = null;
+      clearTimeout(cur.timer);
+      cur.reject(err);
+    }
+    this._pump();
+  }
+
   _ensureProc() {
     if (this.proc && !this.proc.killed && this.proc.exitCode === null) return this.proc;
-    const child = spawn('python3', ['-B', join(modelsRoot, 'sidecar_read.py'), '--worker'], {
+    const child = spawn(this.command, this.args, {
       stdio: ['pipe', 'pipe', 'ignore'],
     });
     this.proc = child;
     this.buf = '';
     child.stdout.setEncoding('utf-8');
-    child.stdout.on('data', (chunk) => this._onData(chunk));
+    child.stdout.on('data', (chunk) => {
+      if (this.proc === child) this._onData(chunk);
+    });
     child.stdin.on('error', () => {});
+    child.on('error', (err) => {
+      this._failActive(child, err instanceof Error ? err : new Error('worker_spawn_error'));
+    });
     child.on('exit', () => {
-      if (this.proc === child) this.proc = null;
-      if (this.active) {
-        const cur = this.active;
-        this.active = null;
-        clearTimeout(cur.timer);
-        cur.reject(new Error('worker_exit'));
-      }
-      this._pump();
+      this._failActive(child, new Error('worker_exit'));
     });
     return child;
   }
@@ -1539,8 +1584,13 @@ class SidecarReadWorker {
     item.timer = setTimeout(() => {
       if (this.active === item) {
         this.active = null;
+        if (this.proc === child) {
+          this.proc = null;
+          this.buf = '';
+        }
         try { child.kill('SIGKILL'); } catch {}
         item.reject(new Error('worker_timeout'));
+        this._pump();
       }
     }, item.timeoutMs);
     try {
@@ -1548,6 +1598,10 @@ class SidecarReadWorker {
     } catch (err) {
       clearTimeout(item.timer);
       this.active = null;
+      if (this.proc === child) {
+        this.proc = null;
+        this.buf = '';
+      }
       item.reject(err);
       this._pump();
     }
@@ -1562,10 +1616,22 @@ class SidecarReadWorker {
   }
 
   dispose() {
-    if (this.proc && !this.proc.killed) {
-      try { this.proc.kill('SIGTERM'); } catch {}
-    }
+    const child = this.proc;
     this.proc = null;
+    this.buf = '';
+    if (this.active) {
+      const cur = this.active;
+      this.active = null;
+      clearTimeout(cur.timer);
+      cur.reject(new Error('worker_disposed'));
+    }
+    while (this.queue.length) {
+      const queued = this.queue.shift();
+      queued.reject(new Error('worker_disposed'));
+    }
+    if (child && !child.killed) {
+      try { child.kill('SIGTERM'); } catch {}
+    }
   }
 }
 
@@ -1666,7 +1732,7 @@ for (const endpoint of ['models', 'simulate', 'trends', 'decision']) {
       return new Response(cached.body, {
         status: 200,
         contentType: 'application/json; charset=utf-8',
-        headers: NO_CACHE_HEADERS,
+        headers: fresh ? NO_CACHE_HEADERS : { ...NO_CACHE_HEADERS, 'X-Swarm-Stale': '1' },
       });
     }
     try {
@@ -1854,9 +1920,19 @@ app.api('/api/state', async (data = {}) => {
   return { conversationId: paneConv || null, found: true, asset_version: assetVer, ...snap };
 }, 'GET');
 
-const SELF_PATH = fileURLToPath(import.meta.url);
-watchFile(SELF_PATH, { interval: 2000 }, (curr, prev) => {
-  if (curr.mtimeMs !== prev.mtimeMs) process.exit(0);
-});
+export {
+  SidecarReadWorker,
+  parseTranscriptFile,
+  parseBoardFile,
+  resolveSwarmRuns,
+  buildAgySwarmSnapshot,
+};
 
-app.run();
+if (!process.env.SWARM_BOARD_NO_AUTORUN) {
+  const SELF_PATH = fileURLToPath(import.meta.url);
+  watchFile(SELF_PATH, { interval: 2000 }, (curr, prev) => {
+    if (curr.mtimeMs !== prev.mtimeMs) process.exit(0);
+  });
+
+  app.run();
+}

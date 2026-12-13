@@ -280,6 +280,7 @@
     uiState.run = 'all';
     uiState.etag = '';
     uiState.boardLastSeq = 0;
+    uiState.boardSender = '';
     pollNow();
   });
 
@@ -879,6 +880,9 @@
 
     const authorSel = $('board-author');
     const senders = [...new Set(msgs.map((m) => m.agent))].sort();
+    if (uiState.boardSender && !senders.includes(uiState.boardSender)) {
+      uiState.boardSender = '';
+    }
     const prevVal = uiState.boardSender;
     authorSel.innerHTML =
       '<option value="">All senders</option>' +
@@ -1208,21 +1212,40 @@
   }
 
   let pollTimer = null;
+  let pollSeq = 0;
   async function pollNow() {
-    if (pollTimer) clearTimeout(pollTimer);
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    const seq = ++pollSeq;
+    const reqConv = currentConvId();
+    const reqTarget = uiState.target;
+    const reqRun = uiState.run;
+    const reqFull = uiState.fullSession;
+    const reqCacheKey = snapCacheKey();
     let nextDelay = 2000;
     try {
       const q = new URLSearchParams({
-        conversationId: currentConvId(),
-        target: uiState.target,
-        run: uiState.run,
-        fullSession: uiState.fullSession ? '1' : '0',
+        conversationId: reqConv,
+        target: reqTarget,
+        run: reqRun,
+        fullSession: reqFull ? '1' : '0',
         etag: uiState.etag,
       });
       const statePromise = apiGet(`/api/state?${q.toString()}`);
       refreshSessionDropdown();
       refreshCapabilities({ force: false });
       const res = await statePromise;
+      if (
+        seq !== pollSeq ||
+        currentConvId() !== reqConv ||
+        uiState.target !== reqTarget ||
+        uiState.run !== reqRun ||
+        uiState.fullSession !== reqFull
+      ) {
+        return;
+      }
       if (res.asset_version) {
         if (uiState.assetVersion && uiState.assetVersion !== res.asset_version) {
           location.reload();
@@ -1240,14 +1263,17 @@
         const norm = normalizeSnapshot(res);
         uiState.etag = norm.etag || '';
         uiState.snap = norm;
-        writeSessionCache(snapCacheKey(), norm);
+        writeSessionCache(reqCacheKey, norm);
         renderSnapshot(norm);
         nextDelay = (norm.totals?.active_agents || 0) > 0 ? 1500 : 2500;
       }
     } catch {
+      if (seq !== pollSeq) return;
       nextDelay = 3500;
     }
-    pollTimer = setTimeout(pollNow, nextDelay);
+    if (seq === pollSeq) {
+      pollTimer = setTimeout(pollNow, nextDelay);
+    }
   }
 
   function hydrateFromSessionCache() {

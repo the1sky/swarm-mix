@@ -258,22 +258,34 @@ function hydrateModelsCache(host) {
   return false;
 }
 
+let staleFollowupTimer = null;
+function clearStaleFollowup() {
+  if (staleFollowupTimer) {
+    clearTimeout(staleFollowupTimer);
+    staleFollowupTimer = null;
+  }
+}
+
 async function refresh(forceRefresh = false) {
   if (refreshing) return;
+  clearStaleFollowup();
   refreshing = true;
   byId("refresh").disabled = true;
   byId("refresh").textContent = "读取中…";
+  let shouldFollowupHost = "";
   try {
     byId("active-host").disabled=true;
     const host = byId("active-host").value;
     const forceQ = forceRefresh && document.documentElement.hasAttribute("data-sidecar") ? "&refresh=1" : "";
     const response = await modelRequest("api/models?host="+host+forceQ, { cache: "no-store" });
     if (!response.ok) throw new Error("HTTP error");
+    const isStale = response.headers?.get("X-Swarm-Stale") === "1";
     const next=await response.json();
     if(next.host!==host)throw Error("host");
     const unchanged = snapshot && snapshot.host === next.host && snapshot.generated_at === next.generated_at;
     writeModelsCache(host, next);
     if (!unchanged) applySnapshot(next);
+    if (isStale && !forceRefresh) shouldFollowupHost = host;
   } catch {
     byId("notice").hidden = false;
     if(snapshot)byId("active-host").value=snapshot.host;
@@ -284,12 +296,20 @@ async function refresh(forceRefresh = false) {
     byId("refresh").disabled = false;
     byId("refresh").textContent = "刷新数据";
     document.body.classList.remove("switching");
+    if (shouldFollowupHost && byId("active-host").value === shouldFollowupHost) {
+      staleFollowupTimer = setTimeout(() => {
+        staleFollowupTimer = null;
+        if (document.visibilityState === "visible" && byId("active-host").value === shouldFollowupHost) {
+          refresh(false);
+        }
+      }, 1500);
+    }
   }
 }
 
 byId("refresh").addEventListener("click", () => refresh(true));
 byId("active-host").value=new URLSearchParams(location.search).get("host")||dispatchPanel.state.host||"codex";
-byId("active-host").onchange=()=>{document.body.classList.add("switching");hydrateModelsCache(byId("active-host").value);refresh(false)};
+byId("active-host").onchange=()=>{clearStaleFollowup();document.body.classList.add("switching");hydrateModelsCache(byId("active-host").value);refresh(false)};
 byId("model-search").addEventListener("input", () => { if (snapshot) renderCatalog(snapshot); });
 setInterval(() => { if (document.visibilityState === "visible") refresh(false); }, 45000);
 hydrateModelsCache(byId("active-host").value);
