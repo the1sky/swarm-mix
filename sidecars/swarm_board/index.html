@@ -38,6 +38,20 @@
         </button>
       </div>
 
+      <div id="run-bar" class="run-bar" hidden>
+        <span class="run-branch-icon" aria-hidden="true">↳</span>
+        <label class="select-wrap" title="Drill down into an individual Swarm run inside this conversation">
+          <span class="sr-only">Swarm run drill-down</span>
+          <select id="run-select" class="session-select run-select">
+            <option value="all">All Swarm Runs</option>
+          </select>
+        </label>
+        <div class="run-nav-group" role="group" aria-label="Step between Swarm runs">
+          <button type="button" id="run-prev" class="chip-btn run-nav-btn" title="Older Swarm run">‹</button>
+          <button type="button" id="run-next" class="chip-btn run-nav-btn" title="Newer Swarm run">›</button>
+        </div>
+      </div>
+
       <div id="meta-line" class="meta-line">Resolving Swarm telemetry…</div>
 
       <div role="tablist" aria-label="Swarm Mix views" class="tablist" id="tablist">
@@ -149,12 +163,17 @@
       <!-- Panel 3: Live Board Feed -->
       <section role="tabpanel" id="panel-board" aria-labelledby="tab-board" hidden="until-found">
         <div class="panel-inner">
-          <div class="roster-toolbar">
+          <div class="roster-toolbar board-toolbar">
             <input type="search" id="board-search" class="search-input" placeholder="Filter messages or @agent…" aria-label="Filter board messages">
             <select id="board-author" class="author-select" aria-label="Filter by sender">
               <option value="">All senders</option>
             </select>
-            <label class="toggle-label" title="Auto-scroll to latest post">
+            <div class="seg-mini" role="group" aria-label="Board view mode">
+              <button type="button" id="board-view-stream" class="seg-btn" aria-pressed="true" title="Chronological message stream">Stream</button>
+              <button type="button" id="board-view-latest" class="seg-btn" aria-pressed="false" title="Latest message per agent">By Agent</button>
+            </div>
+            <button type="button" id="board-expand-all" class="board-action-btn" aria-pressed="false" title="Expand or collapse all visible posts">Expand all</button>
+            <label class="toggle-label" title="Auto-scroll when a new post arrives">
               <input type="checkbox" id="board-follow" checked>
               <span>Follow</span>
             </label>

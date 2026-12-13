@@ -211,6 +211,56 @@ html, body {
   margin-block-start: 8px;
 }
 
+.run-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-block-start: 5px;
+}
+
+.run-bar[hidden] {
+  display: none;
+}
+
+.run-branch-icon {
+  color: var(--sm-fg-muted);
+  font-family: var(--sm-font-mono);
+  font-size: 12px;
+  padding-inline: 2px 1px;
+  flex: none;
+  user-select: none;
+}
+
+.run-select {
+  min-block-size: 25px;
+  padding: 2px 7px;
+  font-size: 11.5px;
+}
+
+.run-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+
+.run-nav-group[hidden] {
+  display: none;
+}
+
+.run-nav-btn {
+  padding: 2px 7px;
+  min-block-size: 25px;
+  font-family: var(--sm-font-mono);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.chip-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .select-wrap {
   flex: 1 1 auto;
   min-inline-size: 0;
@@ -873,16 +923,59 @@ button[role="tab"].tab-btn[aria-selected="true"] .tab-pill {
 .burn-fill[data-tier="l3"] { background: var(--sm-tier-l3); }
 
 /* Board Feed */
+.board-toolbar {
+  gap: 6px;
+}
+
+.board-action-btn {
+  appearance: none;
+  border: 1px solid var(--sm-border-strong);
+  background: var(--sm-surface-2);
+  color: var(--sm-fg-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+.board-action-btn:hover:not(:disabled) {
+  border-color: var(--sm-accent);
+  color: var(--sm-fg);
+}
+
+.board-action-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.board-action-btn[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--sm-accent) 55%, var(--sm-border));
+  background: color-mix(in srgb, var(--sm-accent) 14%, var(--sm-surface-2));
+  color: var(--sm-accent);
+}
+
 .board-feed {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .post-card {
   background: var(--sm-card);
   border: 1px solid var(--sm-border);
   border-radius: 8px;
+  padding: 7px 10px;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.post-card[data-expanded="false"][data-collapsible="true"]:hover {
+  border-color: var(--sm-border-strong);
+}
+
+.post-card[data-expanded="true"] {
   padding: 9px 10px;
 }
 
@@ -895,8 +988,47 @@ button[role="tab"].tab-btn[aria-selected="true"] .tab-pill {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-block-end: 5px;
+  flex-wrap: wrap;
+  margin-block-end: 4px;
   font-size: 11.5px;
+}
+
+.post-head-toggle {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-inline-size: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.post-head-toggle:disabled {
+  cursor: default;
+}
+
+.post-head-toggle:not(:disabled):hover .post-agent,
+.post-head-toggle:not(:disabled):hover .post-chevron {
+  color: var(--sm-accent);
+}
+
+.post-chevron {
+  display: inline-block;
+  inline-size: 10px;
+  font-size: 10px;
+  color: var(--sm-fg-muted);
+  text-align: center;
+  flex: none;
+}
+
+.post-chevron-static {
+  opacity: 0.5;
 }
 
 .post-seq {
@@ -912,11 +1044,124 @@ button[role="tab"].tab-btn[aria-selected="true"] .tab-pill {
   font-weight: 600;
 }
 
+.post-model {
+  font-family: var(--sm-font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 0 5px;
+  border-radius: 4px;
+  line-height: 1.5;
+  white-space: nowrap;
+  background: var(--sm-surface-2);
+  color: var(--sm-fg-2);
+}
+
+.post-model[data-tier="l1"] {
+  background: color-mix(in srgb, var(--sm-tier-l1) 16%, var(--sm-card));
+  color: var(--sm-tier-l1);
+}
+
+.post-model[data-tier="l2"] {
+  background: color-mix(in srgb, var(--sm-tier-l2) 16%, var(--sm-card));
+  color: var(--sm-tier-l2);
+}
+
+.post-model[data-tier="verify"] {
+  background: color-mix(in srgb, var(--sm-tier-verify) 16%, var(--sm-card));
+  color: var(--sm-tier-verify);
+}
+
+.post-model[data-tier="l3"] {
+  background: color-mix(in srgb, var(--sm-tier-l3) 16%, var(--sm-card));
+  color: var(--sm-tier-l3);
+}
+
+.post-targets {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-inline-size: 0;
+  flex-wrap: wrap;
+}
+
+.post-arrow {
+  color: var(--sm-fg-muted);
+  font-size: 11px;
+}
+
+.post-target-pill {
+  font-size: 11px;
+  padding: 0 5px;
+  line-height: 1.5;
+}
+
+.post-target-more {
+  font-family: var(--sm-font-mono);
+  font-size: 10.5px;
+  color: var(--sm-fg-muted);
+}
+
+.post-count-pill {
+  appearance: none;
+  border: 1px solid var(--sm-border-strong);
+  background: var(--sm-surface-2);
+  color: var(--sm-fg-2);
+  font-family: var(--sm-font-mono);
+  font-size: 10.5px;
+  padding: 0 5px;
+  line-height: 1.5;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.post-count-pill:hover {
+  border-color: var(--sm-accent);
+  color: var(--sm-accent);
+}
+
 .post-time {
   margin-inline-start: auto;
   font-family: var(--sm-font-mono);
   font-size: 11px;
   color: var(--sm-fg-muted);
+  white-space: nowrap;
+}
+
+.post-summary-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding-inline-start: 15px;
+}
+
+.post-card[data-collapsible="true"] .post-summary-wrap {
+  cursor: pointer;
+}
+
+.post-summary {
+  margin: 0;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  color: var(--sm-fg-2);
+  font-size: 12px;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.post-meta-hint {
+  flex: none;
+  font-family: var(--sm-font-mono);
+  font-size: 10.5px;
+  color: var(--sm-fg-muted);
+  white-space: nowrap;
+}
+
+.post-card[data-expanded="false"][data-collapsible="true"]:hover .post-meta-hint {
+  color: var(--sm-accent);
 }
 
 .post-body {
@@ -925,6 +1170,34 @@ button[role="tab"].tab-btn[aria-selected="true"] .tab-pill {
   word-break: break-word;
   font-size: 12.5px;
   line-height: 1.52;
+  padding-inline-start: 15px;
+  margin-block-start: 4px;
+}
+
+.post-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-block-start: 7px;
+  padding-block-start: 6px;
+  border-top: 1px dashed var(--sm-border);
+}
+
+.post-footer-btn {
+  appearance: none;
+  border: 1px solid var(--sm-border-strong);
+  background: var(--sm-surface-2);
+  color: var(--sm-fg-2);
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.post-footer-btn:hover {
+  border-color: var(--sm-accent);
+  color: var(--sm-accent);
 }
 
 .mention-pill {

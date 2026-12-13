@@ -31,5 +31,27 @@ def read(endpoint, query):
     raise ValueError("Invalid Models query")
 
 
+def _worker_loop():
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        req_id = None
+        try:
+            req = json.loads(line)
+            req_id = req.get("id")
+            endpoint = req.get("endpoint")
+            query = req.get("query") or {}
+            payload = read(endpoint, query)
+            out = {"id": req_id, "ok": True, "body": json.dumps(payload, allow_nan=False)}
+        except Exception as exc:
+            out = {"id": req_id, "ok": False, "error": str(exc)}
+        sys.stdout.write(json.dumps(out, allow_nan=False) + "\n")
+        sys.stdout.flush()
+
+
 if __name__ == "__main__":
-    print(json.dumps(read(sys.argv[1], json.loads(sys.stdin.buffer.read(4096))), allow_nan=False))
+    if len(sys.argv) > 1 and sys.argv[1] == "--worker":
+        _worker_loop()
+    else:
+        print(json.dumps(read(sys.argv[1], json.loads(sys.stdin.buffer.read(4096))), allow_nan=False))

@@ -4,7 +4,7 @@
  * Read-only telemetry & live board server for Antigravity native Swarms,
  * plus cross-host multi-agent ledger inspection (Antigravity / Claude Code / Codex).
  */
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync, watchFile } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
@@ -253,6 +253,30 @@ function parseCodexUsageLines(text) {
 // Transcript & Swarm Parsing
 // ---------------------------------------------------------------------------
 
+function expandSwarmAddNames(args) {
+  const base = stripQuotes(args?.name);
+  if (!base) return [];
+  let count = 0;
+  const rawN = stripQuotes(args?.n);
+  if (rawN && /^\d+$/.test(rawN) && Number(rawN) > 1) {
+    count = Number(rawN);
+  }
+  if (!count && args?.tasks !== undefined) {
+    if (Array.isArray(args.tasks)) {
+      count = args.tasks.length;
+    } else if (typeof args.tasks === 'string') {
+      try {
+        const parsed = JSON.parse(args.tasks);
+        if (Array.isArray(parsed)) count = parsed.length;
+      } catch {}
+    }
+  }
+  if (count > 0) {
+    return Array.from({ length: count }, (_, idx) => `${base}-${idx + 1}`);
+  }
+  return [base];
+}
+
 function parseTranscriptFile(filePath) {
   return readCached(filePath, (text, st) => {
     const plannerSteps = [];
@@ -270,6 +294,33 @@ function parseTranscriptFile(filePath) {
     let inFlightBridgeModel = '';
     const tasksDir = join(dirname(dirname(filePath)), 'tasks');
 
+    const rawRuns = [];
+    let currentRun = null;
+    const startRun = (titleStr, stepIdx, tsStr, tsMs) => {
+      const prevRun = rawRuns[rawRuns.length - 1];
+      const startStep =
+        lastUserStep !== null && (!prevRun || lastUserStep > prevRun.lastToolStep)
+          ? lastUserStep
+          : stepIdx;
+      const run = {
+        index: rawRuns.length + 1,
+        id: `run-${rawRuns.length + 1}`,
+        title: titleStr || '',
+        startStep,
+        endStep: null,
+        lastToolStep: stepIdx ?? 0,
+        startTs: tsStr || '',
+        endTs: tsStr || '',
+        startMs: tsMs || 0,
+        endMs: tsMs || 0,
+        directWorkers: new Set(),
+        liveWorkers: new Set(),
+      };
+      rawRuns.push(run);
+      currentRun = run;
+      return run;
+    };
+
     const lines = text.split('\n');
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trim();
@@ -284,12 +335,17 @@ function parseTranscriptFile(filePath) {
 
       const stepIdx = typeof d.step_index === 'number' ? d.step_index : null;
       const dtype = String(d.type || '');
+      const createdAt = typeof d.created_at === 'string' ? d.created_at : '';
+      const createdAtMs = createdAt ? Date.parse(createdAt) || 0 : 0;
       lastStepType = dtype;
 
       if (dtype === 'USER_INPUT' && stepIdx !== null) {
         lastUserStep = stepIdx;
         if (lastSwarmToolStep !== null && firstUserAfterSwarm === null && stepIdx > lastSwarmToolStep) {
           firstUserAfterSwarm = stepIdx;
+        }
+        if (currentRun && currentRun.liveWorkers.size === 0 && currentRun.directWorkers.size > 0 && currentRun.endStep === null) {
+          currentRun.endStep = stepIdx - 1;
         }
       }
 
@@ -330,10 +386,63 @@ function parseTranscriptFile(filePath) {
             lastSwarmToolStep = stepIdx;
             firstUserAfterSwarm = null;
           }
+          if (action === 'title') {
+            const tStr = stripQuotes(args.title);
+            if (!currentRun || currentRun.endStep !== null || (currentRun.liveWorkers.size === 0 && currentRun.directWorkers.size > 0)) {
+              startRun(tStr, stepIdx, createdAt, createdAtMs);
+            } else {
+              if (tStr) currentRun.title = tStr;
+              if (stepIdx !== null) currentRun.lastToolStep = stepIdx;
+              if (createdAt) {
+                currentRun.endTs = createdAt;
+                currentRun.endMs = createdAtMs;
+              }
+            }
+          } else if (action === 'add') {
+            const added = expandSwarmAddNames(args);
+            const gapMs = currentRun && createdAtMs && currentRun.endMs ? createdAtMs - currentRun.endMs : 0;
+            if (
+              !currentRun ||
+              currentRun.endStep !== null ||
+              (currentRun.liveWorkers.size === 0 && currentRun.directWorkers.size > 0 && gapMs > 30 * 60 * 1000)
+            ) {
+              startRun('', stepIdx, createdAt, createdAtMs);
+            }
+            for (const w of added) {
+              currentRun.directWorkers.add(w);
+              currentRun.liveWorkers.add(w);
+            }
+            if (stepIdx !== null) currentRun.lastToolStep = stepIdx;
+            if (createdAt) {
+              if (!currentRun.startTs) {
+                currentRun.startTs = createdAt;
+                currentRun.startMs = createdAtMs;
+              }
+              currentRun.endTs = createdAt;
+              currentRun.endMs = createdAtMs;
+            }
+          } else if (action === 'kill') {
+            const kName = stripQuotes(args.name);
+            if (currentRun) {
+              if (kName) currentRun.liveWorkers.delete(kName);
+              if (stepIdx !== null) currentRun.lastToolStep = stepIdx;
+              if (createdAt) {
+                currentRun.endTs = createdAt;
+                currentRun.endMs = createdAtMs;
+              }
+            }
+          }
         } else if (tname === 'read_board' || tname === 'post_message' || tname === 'swarm_wait') {
           if (firstSwarmStep !== null && stepIdx !== null) {
             lastSwarmToolStep = stepIdx;
             firstUserAfterSwarm = null;
+          }
+          if (currentRun && currentRun.endStep === null) {
+            if (stepIdx !== null) currentRun.lastToolStep = stepIdx;
+            if (createdAt) {
+              currentRun.endTs = createdAt;
+              currentRun.endMs = createdAtMs;
+            }
           }
         } else if (tname === 'invoke_subagent') {
           const stype = stripQuotes(args.TypeName) || 'subagent';
@@ -403,11 +512,29 @@ function parseTranscriptFile(filePath) {
       inferredRunning = lastStepType !== 'PLANNER_RESPONSE' ? !lastWaitDone : false;
     }
 
+    const swarmRuns = rawRuns
+      .filter((r) => r.directWorkers.size > 0 || rawRuns.length === 1)
+      .map((r, idx) => ({
+        index: idx + 1,
+        id: `run-${idx + 1}`,
+        title: r.title,
+        startStep: r.startStep,
+        endStep: r.endStep,
+        lastToolStep: r.lastToolStep,
+        startTs: r.startTs,
+        endTs: r.endTs,
+        startMs: r.startMs,
+        endMs: r.endMs,
+        directWorkers: [...r.directWorkers],
+        liveWorkers: [...r.liveWorkers],
+      }));
+
     return {
       mtimeMs: st.mtimeMs,
       plannerSteps,
       firstSwarmStep,
       endSwarmStep: firstUserAfterSwarm !== null ? firstUserAfterSwarm - 1 : null,
+      swarmRuns,
       latestActivity,
       inferredRunning,
       subagents,
@@ -586,7 +713,153 @@ function querySubagentsFromDb(appData, rootCid) {
   }
 }
 
-function buildAgySwarmSnapshot(appData, swarmCid, meName, fullSession) {
+function parseBoardTimeMs(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return 0;
+  // Local format "YYYY-MM-DD HH:MM:SS" or ISO
+  const iso = s.includes('T') ? s : s.replace(' ', 'T');
+  const t = Date.parse(iso);
+  return Number.isFinite(t) ? t : 0;
+}
+
+function resolveSwarmRuns(roster, board, parentTp) {
+  const members = roster?.members || {};
+  const memberEntries = Object.entries(members);
+  const workerNames = memberEntries
+    .filter(([k, v]) => v && typeof v === 'object' && (v.role || k) !== 'coordinator')
+    .map(([k]) => k);
+
+  const tpRuns = parentTp?.swarmRuns || [];
+  const runs = tpRuns.map((r) => ({
+    ...r,
+    workerSet: new Set(r.directWorkers || []),
+    messages: [],
+  }));
+
+  if (!runs.length) {
+    if (!workerNames.length && !(board.messages || []).length) return [];
+    const firstMsg = board.messages?.[0];
+    const lastMsg = board.messages?.[board.messages.length - 1];
+    runs.push({
+      index: 1,
+      id: 'run-1',
+      title: String(roster.title || ''),
+      startStep: parentTp?.firstSwarmStep ?? null,
+      endStep: parentTp?.endSwarmStep ?? null,
+      lastToolStep: 0,
+      startTs: firstMsg?.time || '',
+      endTs: lastMsg?.time || '',
+      startMs: parseBoardTimeMs(firstMsg?.time),
+      endMs: parseBoardTimeMs(lastMsg?.time),
+      directWorkers: workerNames,
+      liveWorkers: [],
+      workerSet: new Set(workerNames),
+      messages: [...(board.messages || [])],
+    });
+  } else {
+    // Map direct workers -> run index (latest wins if a worker name was reused)
+    const workerToRun = new Map();
+    for (let i = 0; i < runs.length; i++) {
+      for (const w of runs[i].workerSet) {
+        workerToRun.set(w, i);
+      }
+    }
+
+    // Resolve nested helper workers transitively via members[w].added_by
+    const resolveOwnerRun = (name, depth = 0) => {
+      if (workerToRun.has(name)) return workerToRun.get(name);
+      if (depth > 8) return -1;
+      const parentName = members[name]?.added_by;
+      if (!parentName || parentName === 'coordinator' || parentName === name) return -1;
+      const idx = resolveOwnerRun(parentName, depth + 1);
+      if (idx >= 0) {
+        workerToRun.set(name, idx);
+        runs[idx].workerSet.add(name);
+      }
+      return idx;
+    };
+    for (const w of workerNames) {
+      resolveOwnerRun(w);
+    }
+
+    // Assign any remaining unmatched workers by first board mention/post timestamp
+    const firstPostMsByWorker = new Map();
+    for (const m of board.messages || []) {
+      const ms = parseBoardTimeMs(m.time);
+      if (!ms) continue;
+      if (m.agent !== 'coordinator' && !firstPostMsByWorker.has(m.agent)) {
+        firstPostMsByWorker.set(m.agent, ms);
+      }
+      for (const target of m.mentions || []) {
+        if (!firstPostMsByWorker.has(target)) firstPostMsByWorker.set(target, ms);
+      }
+    }
+    const pickRunByTime = (ms) => {
+      if (!ms) return runs.length - 1;
+      let chosen = 0;
+      for (let i = 0; i < runs.length; i++) {
+        if (runs[i].startMs && ms >= runs[i].startMs - 15000) chosen = i;
+      }
+      return chosen;
+    };
+    for (const w of workerNames) {
+      if (!workerToRun.has(w)) {
+        const idx = pickRunByTime(firstPostMsByWorker.get(w) || 0);
+        workerToRun.set(w, idx);
+        runs[idx].workerSet.add(w);
+      }
+    }
+
+    // Partition board messages into their respective run
+    for (const m of board.messages || []) {
+      let idx = -1;
+      if (m.agent !== 'coordinator' && workerToRun.has(m.agent)) {
+        idx = workerToRun.get(m.agent);
+      } else {
+        for (const t of m.mentions || []) {
+          if (workerToRun.has(t)) {
+            idx = workerToRun.get(t);
+            break;
+          }
+        }
+      }
+      if (idx < 0) idx = pickRunByTime(parseBoardTimeMs(m.time));
+      runs[idx].messages.push(m);
+    }
+  }
+
+  return runs.map((r, i) => {
+    const isLatest = i === runs.length - 1;
+    const workers = [...r.workerSet];
+    const activeWorkers = workers.filter((w) => {
+      const info = members[w];
+      return info && !info.killed && info.phase !== 'KILLED';
+    }).length;
+    const status = activeWorkers > 0 ? 'active' : 'done';
+    const firstMsg = r.messages[0];
+    const lastMsg = r.messages[r.messages.length - 1];
+    const fallbackTitle = isLatest && roster.title ? String(roster.title) : `Swarm #${r.index}`;
+    return {
+      ...r,
+      title: r.title || fallbackTitle,
+      summary: {
+        id: r.id,
+        index: r.index,
+        title: r.title || fallbackTitle,
+        started_at: r.startTs || firstMsg?.time || '',
+        ended_at: r.endTs || lastMsg?.time || '',
+        worker_count: workers.length,
+        active_workers: activeWorkers,
+        post_count: r.messages.length,
+        seq_start: firstMsg?.seq || 0,
+        seq_end: lastMsg?.seq || 0,
+        status,
+      },
+    };
+  });
+}
+
+function buildAgySwarmSnapshot(appData, swarmCid, meName, fullSession, reqRunId = '') {
   const swarmFolder = join(appData, 'brain', swarmCid, '.system_generated', 'swarm');
   const membersPath = join(swarmFolder, 'members.json');
   const boardPath = join(swarmFolder, 'board.jsonl');
@@ -602,22 +875,43 @@ function buildAgySwarmSnapshot(appData, swarmCid, meName, fullSession) {
   if (!roster || !roster.members) return null;
 
   const board = parseBoardFile(boardPath) || { mtimeMs: 0, head: 0, messages: [] };
+  const parentTpPath = join(appData, 'brain', swarmCid, '.system_generated', 'logs', 'transcript.jsonl');
+  const parentTp = parseTranscriptFile(parentTpPath);
+
+  const resolvedRuns = resolveSwarmRuns(roster, board, parentTp);
+  const activeRun =
+    reqRunId && reqRunId !== 'all'
+      ? resolvedRuns.find((r) => r.id === reqRunId) || null
+      : null;
+
+  const scopedMessages = activeRun ? activeRun.messages : board.messages;
+  const scopedHead = activeRun
+    ? (scopedMessages.length ? scopedMessages[scopedMessages.length - 1].seq : 0)
+    : board.head;
+
   const postCounts = new Map();
   const lastPostByAgent = new Map();
-  for (const msg of board.messages) {
+  for (const msg of scopedMessages) {
     postCounts.set(msg.agent, (postCounts.get(msg.agent) || 0) + 1);
     lastPostByAgent.set(msg.agent, { seq: msg.seq, time: msg.time });
   }
 
-  const parentTpPath = join(appData, 'brain', swarmCid, '.system_generated', 'logs', 'transcript.jsonl');
-  const parentTp = parseTranscriptFile(parentTpPath);
-
-  const memberEntries = Object.entries(roster.members);
+  const allMemberEntries = Object.entries(roster.members);
+  const memberEntries = activeRun
+    ? allMemberEntries.filter(([k, v]) => (v?.role || k) === 'coordinator' || activeRun.workerSet.has(k))
+    : allMemberEntries;
   const workerEntries = memberEntries.filter(([k, v]) => (v?.role || k) !== 'coordinator');
   const allWorkersKilled = workerEntries.length > 0 && workerEntries.every(([, v]) => Boolean(v?.killed));
 
-  const minCoordStep = fullSession ? null : (parentTp?.firstSwarmStep ?? null);
-  const maxCoordStep = !fullSession && allWorkersKilled ? (parentTp?.endSwarmStep ?? null) : null;
+  let minCoordStep = null;
+  let maxCoordStep = null;
+  if (activeRun) {
+    minCoordStep = activeRun.startStep ?? null;
+    maxCoordStep = activeRun.endStep ?? null;
+  } else {
+    minCoordStep = fullSession ? null : (parentTp?.firstSwarmStep ?? null);
+    maxCoordStep = !fullSession && allWorkersKilled ? (parentTp?.endSwarmStep ?? null) : null;
+  }
 
   let latestMtime = Math.max(roster._mtimeMs || 0, board.mtimeMs || 0, parentTp?.mtimeMs || 0);
   const seenCids = new Set();
@@ -625,7 +919,7 @@ function buildAgySwarmSnapshot(appData, swarmCid, meName, fullSession) {
 
   // Detect worker briefs on board that assign codex_bridge.py from second zero
   const briefBridgeByAgent = new Map();
-  for (const m of board.messages) {
+  for (const m of scopedMessages) {
     if (m.agent !== 'coordinator' || !m.text?.includes('codex_bridge.py')) continue;
     const lead = m.text.trimStart().match(/^@([a-zA-Z0-9][a-zA-Z0-9_-]*)\b/);
     if (lead?.[1] && !/^(monitor|narrator)(?:-\d+)?$/.test(lead[1])) {
@@ -757,71 +1051,87 @@ function buildAgySwarmSnapshot(appData, swarmCid, meName, fullSession) {
     });
   }
 
-  // Include direct non-Swarm subagents spawned in the same parent session
-  const subModelByCid = new Map();
-  for (const s of parentTp?.subagents || []) {
-    subModelByCid.set(s.cid, s);
-  }
-  const dbRows = querySubagentsFromDb(appData, swarmCid);
-  const extraSubs = dbRows
-    ? dbRows.filter((r) => r.conversation_id && !seenCids.has(r.conversation_id))
-    : (parentTp?.subagents || [])
-        .filter((s) => !seenCids.has(s.cid))
-        .map((s) => ({ conversation_id: s.cid, agent_name: s.stype, status: 'done', killed: 1 }));
+  // Include direct non-Swarm subagents only in session-wide view (not inside a single Swarm run)
+  if (!activeRun) {
+    const subModelByCid = new Map();
+    for (const s of parentTp?.subagents || []) {
+      subModelByCid.set(s.cid, s);
+    }
+    const dbRows = querySubagentsFromDb(appData, swarmCid);
+    const extraSubs = dbRows
+      ? dbRows.filter((r) => r.conversation_id && !seenCids.has(r.conversation_id))
+      : (parentTp?.subagents || [])
+          .filter((s) => !seenCids.has(s.cid))
+          .map((s) => ({ conversation_id: s.cid, agent_name: s.stype, status: 'done', killed: 1 }));
 
-  for (const row of extraSubs) {
-    const cid = String(row.conversation_id);
-    seenCids.add(cid);
-    const tpPath = join(appData, 'brain', cid, '.system_generated', 'logs', 'transcript.jsonl');
-    const tp = parseTranscriptFile(tpPath);
-    if (tp?.mtimeMs) latestMtime = Math.max(latestMtime, tp.mtimeMs);
-    const sums = sumSteps(tp);
-    const totCtx = sums.input_tokens + sums.cache_read_tokens;
-    const cachePct = totCtx > 0 ? (sums.cache_read_tokens * 100) / totCtx : 0;
+    for (const row of extraSubs) {
+      const cid = String(row.conversation_id);
+      seenCids.add(cid);
+      const tpPath = join(appData, 'brain', cid, '.system_generated', 'logs', 'transcript.jsonl');
+      const tp = parseTranscriptFile(tpPath);
+      if (tp?.mtimeMs) latestMtime = Math.max(latestMtime, tp.mtimeMs);
+      const sums = sumSteps(tp);
+      const totCtx = sums.input_tokens + sums.cache_read_tokens;
+      const cachePct = totCtx > 0 ? (sums.cache_read_tokens * 100) / totCtx : 0;
 
-    const meta = subModelByCid.get(cid);
-    const rawModel = meta?.smodel || 'inherit';
-    const inherited = rawModel === 'inherit';
-    const model = inherited && coordModel !== '-' ? `${coordModel}*` : (rawModel === 'flash' ? 'gemini-flash' : rawModel);
-    const aname = String(row.agent_name || meta?.stype || 'subagent');
-    const displayName = `${aname}-${cid.slice(0, 4)}`;
-    const state = row.killed ? 'killed' : String(row.status || 'done').replace(/^cascade_(?:run_)?status_/i, '').toLowerCase();
+      const meta = subModelByCid.get(cid);
+      const rawModel = meta?.smodel || 'inherit';
+      const inherited = rawModel === 'inherit';
+      const model = inherited && coordModel !== '-' ? `${coordModel}*` : (rawModel === 'flash' ? 'gemini-flash' : rawModel);
+      const aname = String(row.agent_name || meta?.stype || 'subagent');
+      const displayName = `${aname}-${cid.slice(0, 4)}`;
+      const state = row.killed ? 'killed' : String(row.status || 'done').replace(/^cascade_(?:run_)?status_/i, '').toLowerCase();
 
-    agents.push({
-      name: displayName,
-      role: 'subagent',
-      model,
-      tier: classifyTier(model, 'subagent', displayName),
-      state,
-      turns: sums.turns,
-      input_tokens: sums.input_tokens,
-      cache_read_tokens: sums.cache_read_tokens,
-      output_tokens: sums.output_tokens,
-      cache_hit_pct: Math.round(cachePct * 10) / 10,
-      conversation_id: cid,
-      posts: 0,
-      unread: 0,
-      last_post_seq: 0,
-      last_post_time: '',
-      activity: '',
-      inherited,
-    });
+      agents.push({
+        name: displayName,
+        role: 'subagent',
+        model,
+        tier: classifyTier(model, 'subagent', displayName),
+        state,
+        turns: sums.turns,
+        input_tokens: sums.input_tokens,
+        cache_read_tokens: sums.cache_read_tokens,
+        output_tokens: sums.output_tokens,
+        cache_hit_pct: Math.round(cachePct * 10) / 10,
+        conversation_id: cid,
+        posts: 0,
+        unread: 0,
+        last_post_seq: 0,
+        last_post_time: '',
+        activity: '',
+        inherited,
+      });
+    }
   }
 
   return formatUnifiedPayload({
     host: 'agy',
     sessionId: swarmCid,
-    title: String(roster.title || swarmCid.slice(0, 8)),
+    title: String(activeRun?.title || roster.title || swarmCid.slice(0, 8)),
     me: meName || '',
     updatedAtMs: latestMtime,
     fullSession,
     agents,
-    messages: board.messages,
-    head: board.head,
+    messages: scopedMessages,
+    head: scopedHead,
+    runs: resolvedRuns.map((r) => r.summary),
+    activeRun: activeRun ? activeRun.id : 'all',
   });
 }
 
-function formatUnifiedPayload({ host, sessionId, title, me, updatedAtMs, fullSession, agents, messages, head }) {
+function formatUnifiedPayload({
+  host,
+  sessionId,
+  title,
+  me,
+  updatedAtMs,
+  fullSession,
+  agents,
+  messages,
+  head,
+  runs = [],
+  activeRun = 'all',
+}) {
   let totalTurns = 0;
   let totalInput = 0;
   let totalCache = 0;
@@ -907,7 +1217,7 @@ function formatUnifiedPayload({ host, sessionId, title, me, updatedAtMs, fullSes
     }
   }
 
-  const etag = `${host}|${sessionId}|${fullSession ? 1 : 0}|${updatedAtMs}|${totalTurns}|${totalInput}|${totalOutput}|${head}`;
+  const etag = `${host}|${sessionId}|${activeRun}|${fullSession ? 1 : 0}|${updatedAtMs}|${totalTurns}|${totalInput}|${totalOutput}|${head}|${runs.length}`;
   return {
     etag,
     host,
@@ -915,6 +1225,8 @@ function formatUnifiedPayload({ host, sessionId, title, me, updatedAtMs, fullSes
     title,
     me,
     full_session: Boolean(fullSession),
+    active_run: activeRun,
+    runs,
     updated_at_ms: updatedAtMs,
     head,
     totals: {
@@ -941,43 +1253,68 @@ function fmtCompact(n) {
   return String(n);
 }
 
+function execFileAsync(cmd, args, opts = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, opts, (err, stdout) => {
+      if (err) reject(err);
+      else resolve(stdout);
+    });
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Cross-Host CLI Bridge (`claude` / `codex` / Session List)
 // ---------------------------------------------------------------------------
 
-let sessionsCache = { at: 0, list: [] };
+let cliSessionsCache = { at: 0, list: [] };
+let cliSessionsInflight = null;
+
+function refreshCliSessionsInBackground(appData) {
+  if (cliSessionsInflight || !existsSync(SWARM_TOKENS_PY)) return;
+  cliSessionsInflight = execFileAsync('python3', [SWARM_TOKENS_PY, '--list', '-n', '15', '--json'], {
+    encoding: 'utf-8',
+    timeout: 12000,
+    maxBuffer: 2 * 1024 * 1024,
+    env: { ...process.env, ANTIGRAVITY_DATA_DIR: appData },
+  })
+    .then((raw) => {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        cliSessionsCache = { at: Date.now(), list: parsed };
+      }
+    })
+    .catch(() => {
+      // keep previous cache on transient failure; back off retries slightly
+      cliSessionsCache = { at: Date.now(), list: cliSessionsCache.list };
+    })
+    .finally(() => {
+      cliSessionsInflight = null;
+    });
+}
+
 function listRecentSessions(appData) {
   const now = Date.now();
-  if (now - sessionsCache.at < 4000) return sessionsCache.list;
+  if (now - cliSessionsCache.at >= 30000) {
+    refreshCliSessionsInBackground(appData);
+  }
 
   const outList = [];
   const seen = new Set();
 
-  if (existsSync(SWARM_TOKENS_PY)) {
-    try {
-      const raw = execFileSync('python3', [SWARM_TOKENS_PY, '--list', '-n', '15', '--json'], {
-        encoding: 'utf-8',
-        timeout: 3500,
-        env: { ...process.env, ANTIGRAVITY_DATA_DIR: appData },
-      });
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        for (const item of parsed) {
-          const key = `${item.host}:${item.session_id}`;
-          seen.add(key);
-          outList.push(item);
-        }
-      }
-    } catch {
-      // fallback to local scan below
+  for (const item of cliSessionsCache.list) {
+    const key = `${item.host}:${item.session_id}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      outList.push(item);
     }
   }
 
-  // Ensure any local Swarm directories are always discoverable
+  // Ensure any local Swarm directories are always discoverable immediately (<5ms)
   const scan = scanLocalSwarms(appData);
   for (const s of scan.swarms) {
     const key = `agy:${s.cid}`;
     if (!seen.has(key)) {
+      seen.add(key);
       outList.push({
         host: 'agy',
         session_id: s.cid,
@@ -987,26 +1324,29 @@ function listRecentSessions(appData) {
     }
   }
 
-  sessionsCache = { at: now, list: outList };
   return outList;
 }
 
 const cliInspectCache = new Map();
-function inspectViaPython(appData, host, targetId, fullSession) {
+const cliInspectInflight = new Map();
+async function inspectViaPython(appData, host, targetId, fullSession) {
   const cacheKey = `${host}|${targetId}|${fullSession ? 1 : 0}`;
   const now = Date.now();
   const hit = cliInspectCache.get(cacheKey);
   if (hit && now - hit.at < 2500) return hit.data;
+  if (cliInspectInflight.has(cacheKey)) return cliInspectInflight.get(cacheKey);
 
   if (!existsSync(SWARM_TOKENS_PY)) return null;
-  try {
-    const args = [SWARM_TOKENS_PY, '--host', host, '--id', targetId, '--json'];
-    if (fullSession) args.push('--full-session');
-    const raw = execFileSync('python3', args, {
-      encoding: 'utf-8',
-      timeout: 4000,
-      env: { ...process.env, ANTIGRAVITY_DATA_DIR: appData },
-    });
+  const run = (async () => {
+    try {
+      const args = [SWARM_TOKENS_PY, '--host', host, '--id', targetId, '--json'];
+      if (fullSession) args.push('--full-session');
+      const raw = await execFileAsync('python3', args, {
+        encoding: 'utf-8',
+        timeout: 8000,
+        maxBuffer: 4 * 1024 * 1024,
+        env: { ...process.env, ANTIGRAVITY_DATA_DIR: appData },
+      });
     const d = JSON.parse(raw);
     const rawAgents = Array.isArray(d.agents) ? d.agents : [];
     const bridgeByBase = new Map();
@@ -1093,11 +1433,16 @@ function inspectViaPython(appData, host, targetId, fullSession) {
       messages: [],
       head: 0,
     });
-    cliInspectCache.set(cacheKey, { at: now, data: payload });
+    cliInspectCache.set(cacheKey, { at: Date.now(), data: payload });
     return payload;
-  } catch {
-    return null;
-  }
+    } catch {
+      return hit ? hit.data : null;
+    } finally {
+      cliInspectInflight.delete(cacheKey);
+    }
+  })();
+  cliInspectInflight.set(cacheKey, run);
+  return run;
 }
 
 // ---------------------------------------------------------------------------
@@ -1128,14 +1473,175 @@ function currentAssetVersion() {
   }
 }
 
+// Reusable warm Python workers for /models/api/* (keeps imports & simulation._PROBES hot
+// and separates fast reads from slow live-probe simulations).
+class SidecarReadWorker {
+  constructor(name) {
+    this.name = name;
+    this.proc = null;
+    this.buf = '';
+    this.nextId = 1;
+    this.queue = [];
+    this.active = null;
+  }
+
+  _ensureProc() {
+    if (this.proc && !this.proc.killed && this.proc.exitCode === null) return this.proc;
+    const child = spawn('python3', ['-B', join(modelsRoot, 'sidecar_read.py'), '--worker'], {
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
+    this.proc = child;
+    this.buf = '';
+    child.stdout.setEncoding('utf-8');
+    child.stdout.on('data', (chunk) => this._onData(chunk));
+    child.stdin.on('error', () => {});
+    child.on('exit', () => {
+      if (this.proc === child) this.proc = null;
+      if (this.active) {
+        const cur = this.active;
+        this.active = null;
+        clearTimeout(cur.timer);
+        cur.reject(new Error('worker_exit'));
+      }
+      this._pump();
+    });
+    return child;
+  }
+
+  _onData(chunk) {
+    this.buf += chunk;
+    let idx;
+    while ((idx = this.buf.indexOf('\n')) >= 0) {
+      const line = this.buf.slice(0, idx).trim();
+      this.buf = this.buf.slice(idx + 1);
+      if (!line || !this.active) continue;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (msg.id !== this.active.id) continue;
+      const cur = this.active;
+      this.active = null;
+      clearTimeout(cur.timer);
+      if (msg.ok && typeof msg.body === 'string') cur.resolve(msg.body);
+      else cur.reject(new Error(msg.error || 'worker_error'));
+      this._pump();
+    }
+  }
+
+  _pump() {
+    if (this.active || !this.queue.length) return;
+    const item = this.queue.shift();
+    const child = this._ensureProc();
+    this.active = item;
+    item.timer = setTimeout(() => {
+      if (this.active === item) {
+        this.active = null;
+        try { child.kill('SIGKILL'); } catch {}
+        item.reject(new Error('worker_timeout'));
+      }
+    }, item.timeoutMs);
+    try {
+      child.stdin.write(JSON.stringify({ id: item.id, endpoint: item.endpoint, query: item.query }) + '\n');
+    } catch (err) {
+      clearTimeout(item.timer);
+      this.active = null;
+      item.reject(err);
+      this._pump();
+    }
+  }
+
+  call(endpoint, query, timeoutMs = 30000) {
+    return new Promise((resolve, reject) => {
+      const id = this.nextId++;
+      this.queue.push({ id, endpoint, query, timeoutMs, resolve, reject, timer: null });
+      this._pump();
+    });
+  }
+
+  dispose() {
+    if (this.proc && !this.proc.killed) {
+      try { this.proc.kill('SIGTERM'); } catch {}
+    }
+    this.proc = null;
+  }
+}
+
+const fastModelsWorker = new SidecarReadWorker('models-fast');
+const simModelsWorker = new SidecarReadWorker('models-sim');
+process.once('exit', () => {
+  fastModelsWorker.dispose();
+  simModelsWorker.dispose();
+});
+
+const MODELS_API_TTL_MS = {
+  models: 45000,
+  trends: 60000,
+  simulate: 60000,
+  decision: 300000,
+};
+const modelsApiCache = new Map();
+const modelsApiInflight = new Map();
+
+function sanitizeModelsQuery(data = {}) {
+  const clean = {};
+  for (const key of Object.keys(data).sort()) {
+    if (key === 'refresh' || key === '_refresh') continue;
+    clean[key] = data[key];
+  }
+  return clean;
+}
+
+function modelsCacheKey(endpoint, cleanQuery) {
+  return `${endpoint}:${JSON.stringify(cleanQuery)}`;
+}
+
+function fetchModelsEndpoint(endpoint, cleanQuery) {
+  const key = modelsCacheKey(endpoint, cleanQuery);
+  if (modelsApiInflight.has(key)) return modelsApiInflight.get(key);
+  const worker = endpoint === 'simulate' ? simModelsWorker : fastModelsWorker;
+  const run = worker
+    .call(endpoint, cleanQuery, 30000)
+    .then((body) => {
+      const entry = { at: Date.now(), fp: getCatalogFingerprint(), body };
+      modelsApiCache.set(key, entry);
+      // Bound cache size cleanly
+      if (modelsApiCache.size > 80) {
+        const oldestKey = modelsApiCache.keys().next().value;
+        if (oldestKey) modelsApiCache.delete(oldestKey);
+      }
+      return entry;
+    })
+    .finally(() => {
+      modelsApiInflight.delete(key);
+    });
+  modelsApiInflight.set(key, run);
+  return run;
+}
+
+function prewarmModelsSnapshot(host) {
+  if (!['agy', 'claude', 'codex'].includes(host)) return;
+  const cleanQuery = { host };
+  const key = modelsCacheKey('models', cleanQuery);
+  const cached = modelsApiCache.get(key);
+  const fp = getCatalogFingerprint();
+  if (cached && cached.fp === fp && Date.now() - cached.at < MODELS_API_TTL_MS.models) return;
+  fetchModelsEndpoint('models', cleanQuery).catch(() => {});
+}
+
 // Keep the native board on its existing origin. The model view never
 // accepts commands, paths or execution flags from the web page.
-app.page('/models', () => {
+app.page('/models', (data = {}) => {
+  const host = ['agy', 'claude', 'codex'].includes(String(data.host || '')) ? String(data.host) : 'agy';
+  // Start warming /models/api/models while the browser parses HTML/CSS/JS
+  prewarmModelsSnapshot(host);
   const html = readFileSync(join(modelsRoot, 'index.html'), 'utf-8')
     .replace('<html lang="zh-CN">', '<html lang="zh-CN" data-sidecar>')
     .replace(/(href|src)="(styles.css|history.js|insights.js|app.js)"/g, '$1="/models/$2"')
     .replace('<head>', '<head><script src="/preload.js"></script>')
-    .replace('<header class="top">', '<a href="/?tab=models" class="inline-link">返回 Swarm Mix</a><header class="top">');
+    .replace('<header class="top">', `<a href="/?tab=models&host=${encodeURIComponent(host)}" class="inline-link">返回 Swarm Mix</a><header class="top">`);
   return new Response(html, {contentType:'text/html; charset=utf-8', headers:NO_CACHE_HEADERS});
 });
 for (const file of ['styles.css', 'history.js', 'insights.js', 'app.js']) {
@@ -1145,15 +1651,46 @@ for (const file of ['styles.css', 'history.js', 'insights.js', 'app.js']) {
   }), 'GET');
 }
 for (const endpoint of ['models', 'simulate', 'trends', 'decision']) {
-  app.api('/models/api/' + endpoint, (data = {}) => new Promise(resolve => {
-    const child = execFile('python3', ['-B', join(modelsRoot, 'sidecar_read.py'), endpoint],
-      {timeout: 30000, maxBuffer: 16 * 1024 * 1024, encoding: 'utf-8'}, (err, result) => {
-        resolve(new Response(err ? '{}' : result, {status: err ? 503 : 200,
-          contentType:'application/json; charset=utf-8', headers:NO_CACHE_HEADERS}));
+  app.api('/models/api/' + endpoint, async (data = {}) => {
+    const force = data.refresh === '1' || data._refresh === '1';
+    const cleanQuery = sanitizeModelsQuery(data);
+    const key = modelsCacheKey(endpoint, cleanQuery);
+    const ttl = MODELS_API_TTL_MS[endpoint] || 45000;
+    const fp = getCatalogFingerprint();
+    const cached = modelsApiCache.get(key);
+    if (!force && cached) {
+      const fresh = cached.fp === fp && Date.now() - cached.at < ttl;
+      if (!fresh) {
+        fetchModelsEndpoint(endpoint, cleanQuery).catch(() => {});
+      }
+      return new Response(cached.body, {
+        status: 200,
+        contentType: 'application/json; charset=utf-8',
+        headers: NO_CACHE_HEADERS,
       });
-    child.stdin.on('error', () => {});
-    child.stdin.end(JSON.stringify(data));
-  }), 'GET');
+    }
+    try {
+      const entry = await fetchModelsEndpoint(endpoint, cleanQuery);
+      return new Response(entry.body, {
+        status: 200,
+        contentType: 'application/json; charset=utf-8',
+        headers: NO_CACHE_HEADERS,
+      });
+    } catch {
+      if (cached) {
+        return new Response(cached.body, {
+          status: 200,
+          contentType: 'application/json; charset=utf-8',
+          headers: NO_CACHE_HEADERS,
+        });
+      }
+      return new Response('{}', {
+        status: 503,
+        contentType: 'application/json; charset=utf-8',
+        headers: NO_CACHE_HEADERS,
+      });
+    }
+  }, 'GET');
 }
 
 app.page('/', () => {
@@ -1172,7 +1709,8 @@ for (const [route, [fname, ctype]] of Object.entries(STATIC_FILES)) {
   );
 }
 
-let capabilitiesCache = { host: '', at: 0, fp: '', payload: null };
+const capabilitiesCacheByHost = new Map();
+const capabilitiesInflight = new Map();
 
 function getCatalogFingerprint() {
   const home = homedir();
@@ -1201,38 +1739,59 @@ function getCatalogFingerprint() {
     .join('|');
 }
 
-app.api('/api/capabilities', (data = {}) => {
+function fetchCapabilitiesAsync(reqHost, force) {
+  const inflightKey = `${reqHost}:${force ? '1' : '0'}`;
+  if (capabilitiesInflight.has(inflightKey)) {
+    return capabilitiesInflight.get(inflightKey);
+  }
+  const run = (async () => {
+    try {
+      const args = [MODEL_ROUTER_PY, '--host', reqHost];
+      if (force) args.push('--refresh-agy');
+      const raw = await execFileAsync('python3', args, {
+        encoding: 'utf-8',
+        timeout: 18000,
+        maxBuffer: 2 * 1024 * 1024,
+      });
+      const parsed = JSON.parse(raw);
+      const payload = { ok: true, ...parsed };
+      capabilitiesCacheByHost.set(reqHost, {
+        at: Date.now(),
+        fp: getCatalogFingerprint(),
+        payload,
+      });
+      // Quietly prewarm /models/api/models so opening the detail view is instant
+      setTimeout(() => prewarmModelsSnapshot(reqHost), 200);
+      return payload;
+    } catch {
+      const prev = capabilitiesCacheByHost.get(reqHost);
+      return prev ? prev.payload : { ok: false, host: reqHost, pools: {}, recommendations: {}, models: [] };
+    } finally {
+      capabilitiesInflight.delete(inflightKey);
+    }
+  })();
+  capabilitiesInflight.set(inflightKey, run);
+  return run;
+}
+
+app.api('/api/capabilities', async (data = {}) => {
   const reqHost = ['agy', 'claude', 'codex'].includes(String(data.host || '')) ? String(data.host) : 'agy';
   const force = data.refresh === '1';
   const now = Date.now();
   const fp = getCatalogFingerprint();
-  if (
-    !force &&
-    capabilitiesCache.payload &&
-    capabilitiesCache.host === reqHost &&
-    capabilitiesCache.fp === fp &&
-    now - capabilitiesCache.at < 15000
-  ) {
-    return capabilitiesCache.payload;
+  const cached = capabilitiesCacheByHost.get(reqHost);
+  if (!force && cached?.payload) {
+    const fresh = cached.fp === fp && now - cached.at < 60000;
+    if (!fresh) {
+      // Stale-while-revalidate: serve immediately and refresh in background
+      fetchCapabilitiesAsync(reqHost, false);
+    }
+    return cached.payload;
   }
   if (!existsSync(MODEL_ROUTER_PY)) {
     return { ok: false, host: reqHost, pools: {}, recommendations: {}, models: [] };
   }
-  try {
-    const args = [MODEL_ROUTER_PY, '--host', reqHost];
-    if (force) args.push('--refresh-agy');
-    const raw = execFileSync('python3', args, {
-      encoding: 'utf-8',
-      timeout: 18000,
-      maxBuffer: 2 * 1024 * 1024,
-    });
-    const parsed = JSON.parse(raw);
-    const payload = { ok: true, ...parsed };
-    capabilitiesCache = { host: reqHost, at: now, fp: getCatalogFingerprint(), payload };
-    return payload;
-  } catch {
-    return { ok: false, host: reqHost, pools: {}, recommendations: {}, models: [] };
-  }
+  return fetchCapabilitiesAsync(reqHost, force);
 }, 'GET');
 
 app.api('/api/sessions', () => {
@@ -1240,10 +1799,11 @@ app.api('/api/sessions', () => {
   return { sessions: listRecentSessions(appData) };
 }, 'GET');
 
-app.api('/api/state', (data = {}) => {
+app.api('/api/state', async (data = {}) => {
   const appData = findAppDataDir();
   const fullSession = data.fullSession === '1' || data.fullSession === 'true';
   const reqTarget = typeof data.target === 'string' ? data.target.trim() : '';
+  const reqRun = typeof data.run === 'string' ? data.run.trim() : 'all';
   const paneConv = typeof data.conversationId === 'string' && data.conversationId
     ? data.conversationId
     : (app.config?.conversationId || '');
@@ -1254,10 +1814,10 @@ app.api('/api/state', (data = {}) => {
     const [tHost, tId] = reqTarget.includes(':') ? reqTarget.split(':', 2) : ['agy', reqTarget];
     if (ID_RE.test(tId)) {
       if (tHost === 'agy') {
-        snap = buildAgySwarmSnapshot(appData, tId, paneConv === tId ? 'coordinator' : '', fullSession);
+        snap = buildAgySwarmSnapshot(appData, tId, paneConv === tId ? 'coordinator' : '', fullSession, reqRun);
       }
       if (!snap && (tHost === 'agy' || tHost === 'claude' || tHost === 'codex')) {
-        snap = inspectViaPython(appData, tHost, tId, fullSession);
+        snap = await inspectViaPython(appData, tHost, tId, fullSession);
       }
     }
   } else {
@@ -1265,12 +1825,12 @@ app.api('/api/state', (data = {}) => {
     if (paneConv && ID_RE.test(paneConv)) {
       const directMembers = join(appData, 'brain', paneConv, '.system_generated', 'swarm', 'members.json');
       if (existsSync(directMembers)) {
-        snap = buildAgySwarmSnapshot(appData, paneConv, 'coordinator', fullSession);
+        snap = buildAgySwarmSnapshot(appData, paneConv, 'coordinator', fullSession, reqRun);
       } else {
         const scan = scanLocalSwarms(appData);
         const owner = scan.byWorker.get(paneConv);
         if (owner) {
-          snap = buildAgySwarmSnapshot(appData, owner.swarmCid, owner.memberName, fullSession);
+          snap = buildAgySwarmSnapshot(appData, owner.swarmCid, owner.memberName, fullSession, reqRun);
         }
       }
     }
@@ -1278,7 +1838,7 @@ app.api('/api/state', (data = {}) => {
     if (!snap) {
       const scan = scanLocalSwarms(appData);
       if (scan.swarms.length > 0) {
-        snap = buildAgySwarmSnapshot(appData, scan.swarms[0].cid, '', fullSession);
+        snap = buildAgySwarmSnapshot(appData, scan.swarms[0].cid, '', fullSession, reqRun);
         if (snap) snap = { ...snap, is_fallback_latest: true };
       }
     }

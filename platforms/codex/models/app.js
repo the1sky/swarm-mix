@@ -216,28 +216,64 @@ function renderCatalog(data) {
   }
 }
 
-async function refresh() {
+const MODELS_CACHE_TTL_MS = 5 * 60 * 1000;
+function readModelsCache(host) {
+  try {
+    const raw = sessionStorage.getItem("sm:models:snap:" + host);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || Date.now() - Number(parsed.at || 0) > MODELS_CACHE_TTL_MS) return null;
+    return parsed.data || null;
+  } catch {
+    return null;
+  }
+}
+
+function writeModelsCache(host, data) {
+  try {
+    sessionStorage.setItem("sm:models:snap:" + host, JSON.stringify({ at: Date.now(), data }));
+  } catch {}
+}
+
+function applySnapshot(next) {
+  snapshot = next;
+  renderRoutes(snapshot, new Map(snapshot.catalog.map(model => [model.id, model])));
+  renderRuns(snapshot);
+  renderCatalog(snapshot);
+  dispatchPanel.save({host:snapshot.host});
+  dispatchPanel.update(snapshot);
+  insights.update(snapshot);
+  byId("notice").textContent = snapshot.warnings.join(" ");
+  byId("notice").hidden = !snapshot.warnings.length;
+  byId("checked-at").textContent = `更新于 ${timeFormat.format(new Date(snapshot.generated_at))}`;
+  byId("checked-at").dateTime = snapshot.generated_at;
+}
+
+function hydrateModelsCache(host) {
+  const cached = readModelsCache(host);
+  if (cached && cached.host === host && Array.isArray(cached.catalog)) {
+    applySnapshot(cached);
+    return true;
+  }
+  return false;
+}
+
+async function refresh(forceRefresh = false) {
   if (refreshing) return;
   refreshing = true;
   byId("refresh").disabled = true;
   byId("refresh").textContent = "读取中…";
   try {
     byId("active-host").disabled=true;
-    const response = await modelRequest("api/models?host="+byId("active-host").value, { cache: "no-store" });
+    const host = byId("active-host").value;
+    const forceQ = forceRefresh && document.documentElement.hasAttribute("data-sidecar") ? "&refresh=1" : "";
+    const response = await modelRequest("api/models?host="+host+forceQ, { cache: "no-store" });
     if (!response.ok) throw new Error("HTTP error");
     const next=await response.json();
-    if(next.host!==byId("active-host").value)throw Error("host");
-    snapshot = next;
-    renderRoutes(snapshot, new Map(snapshot.catalog.map(model => [model.id, model])));
-    renderRuns(snapshot);
-    renderCatalog(snapshot);
-    dispatchPanel.save({host:snapshot.host});
-    dispatchPanel.update(snapshot);
-    insights.update(snapshot);
-    byId("notice").textContent = snapshot.warnings.join(" ");
-    byId("notice").hidden = !snapshot.warnings.length;
-    byId("checked-at").textContent = `更新于 ${timeFormat.format(new Date(snapshot.generated_at))}`;
-    byId("checked-at").dateTime = snapshot.generated_at;
+    if(next.host!==host)throw Error("host");
+    const unchanged = snapshot && snapshot.host === next.host && snapshot.generated_at === next.generated_at;
+    writeModelsCache(host, next);
+    if (!unchanged) applySnapshot(next);
   } catch {
     byId("notice").hidden = false;
     if(snapshot)byId("active-host").value=snapshot.host;
@@ -251,9 +287,10 @@ async function refresh() {
   }
 }
 
-byId("refresh").addEventListener("click", refresh);
-byId("active-host").value=dispatchPanel.state.host||new URLSearchParams(location.search).get("host")||"codex";
-byId("active-host").onchange=()=>{document.body.classList.add("switching");refresh()};
+byId("refresh").addEventListener("click", () => refresh(true));
+byId("active-host").value=new URLSearchParams(location.search).get("host")||dispatchPanel.state.host||"codex";
+byId("active-host").onchange=()=>{document.body.classList.add("switching");hydrateModelsCache(byId("active-host").value);refresh(false)};
 byId("model-search").addEventListener("input", () => { if (snapshot) renderCatalog(snapshot); });
-setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 45000);
-refresh();
+setInterval(() => { if (document.visibilityState === "visible") refresh(false); }, 45000);
+hydrateModelsCache(byId("active-host").value);
+refresh(false);
