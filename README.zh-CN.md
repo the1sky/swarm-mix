@@ -67,7 +67,7 @@ npx skills add https://github.com/the1sky/swarm-mix --skill swarm-mix -g
 
 ---
 
-## 2.5.0 三端统一派单
+## 2.6.0 三端统一派单
 
 运行 `swarm-models --host codex`、`swarm-models --host agy` 或 `swarm-models --host claude` 打开同一套本机 Models 面板。复制命令输出的私有地址到本机浏览器，空闲 15 分钟后服务退出。
 
@@ -91,11 +91,28 @@ swarm-dispatch --host codex --task scout_daemon
 swarm-models --host claude
 ```
 
-上面三个查询仅预览。正式派单传 --dispatch-id 和 --session-id，并按技能中的宿主细则使用 task_name 和任务标记。低风险探索在满足权限、档位和预算后运行。自包含文本可通过 --run 从标准输入执行，只允许选择已授权的通道。--host 代表发起方策略，不能单独证明该宿主已登录或创建了原生代理。实际执行通道和最终模型以回读为准。未知档位不猜测，未验收不记质量。
+上面三个查询仅预览。正式派单传 `--dispatch-id` 和 `--session-id`，并按技能中的宿主细则使用 `task_name` 和任务标记。低风险探索在满足权限、档位和预算后运行。自包含文本可通过 `--run` 从标准输入执行，只允许选择已授权的 CLI 或外部通道。`--host` 代表发起方策略，不能单独证明该宿主已登录或创建了原生代理。实际执行通道和最终模型以回读为准。未知档位不猜测，未验收不记质量。
+
+## 外部通道与 CLI 自动发现（`providers.json`）
+
+Swarm Mix 2.6.0 支持在三端内置宿主之外自动发现与桥接外部 CLI 及 OpenAI 兼容模型端：
+
+- **零配置自动发现**：自动检测本机已安装且可用的 `qwen-cli`（`qwen`）、`opencode-cli`（`opencode`）与 `cursor-agent-cli`（`cursor-agent` / `agent`），并直接纳入 `swarm-router` 能力画像与 `swarm-dispatch --run` 路由候选。
+- **自定义 CLI 与 OpenAI 兼容端**：可在 `~/.config/swarm-mix/providers.json`（或通过 `$SWARM_MIX_PROVIDERS` 指定路径）按模板 [`skills/swarm-mix/data/providers.example.json`](skills/swarm-mix/data/providers.example.json) 覆写/关闭预设、接入自定义 `generic-cli`，或注册 `openai-compat` HTTP 端（如 DeepSeek、DashScope Qwen、本地 Ollama）。HTTP 配置仅保存 `api_key_env` 环境变量名，不落盘明文密钥。
+- **能力门槛与失败冷却**：纯文本端（`text_only`，如 `openai-compat`）仅用于受控文本执行（`--run`）与 `cross_verify` 互审，完整编码任务要求具备 `agent_tools` 能力；传输失败后自动进入 5 分钟健康冷却并回退其它通道。设置 `SWARM_MIX_EXTERNAL_PROVIDERS=0` 可一键关闭全部外部发现。
+- **统一 Token 账单归集**：外部通道执行会输出 `[SWARM_BRIDGE_USAGE]` 遥测，自动汇总进 `swarm-tokens` 与 Antigravity `Swarm Mix` 侧边栏面板。
+
+```bash
+mkdir -p ~/.config/swarm-mix
+cp skills/swarm-mix/data/providers.example.json ~/.config/swarm-mix/providers.json
+swarm-router --host auto -m
+echo "Review this diff" | swarm-dispatch --host agy --task cross_verify --channel qwen-cli --run
+```
+
 ## Token 消耗审计（`Swarm Mix` 侧边栏面板 & `swarm-tokens`）
 
 - **动态路由**结合模型目录、能力先验和按任务归集的执行记录。只有与具体执行、产物关联的确认结论才影响质量分。参见 [Codex 混合会话与归因说明](skills/swarm-mix/references/codex.md)。
-- **Antigravity 原生侧边栏**：点击对话右上角 `+` 菜单选择 **Swarm Mix**（或对话内按钮 `sidecar://swarm-mix/swarm_board/`），实时查看四档模型算力色带、各成员内联消耗条、跨会话大盘切换、看板检索与 **Models** 能力路由面板。
+- **Antigravity 原生侧边栏**：点击对话右上角 `+` 菜单选择 **Swarm Mix**（或对话内按钮 `sidecar://swarm-mix/swarm_board/`），实时查看四档模型算力色带、各成员与外部桥接通道消耗、多轮 Swarm 单次下钻、紧凑看板摘要与 **Models** 能力路由面板。
 - **跨端命令行（`swarm-tokens` & `swarm-router`）**：直接对 Agent 说「查看最近一次 Swarm 的 token 消耗」，或在终端运行：
 
 ```bash

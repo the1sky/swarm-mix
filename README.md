@@ -72,7 +72,7 @@ npx skills add https://github.com/the1sky/swarm-mix --skill swarm-mix -g
 
 ---
 
-## Unified dispatch in 2.5.0
+## Unified dispatch in 2.6.0
 
 Run `swarm-models --host codex`, `swarm-models --host agy`, or `swarm-models --host claude` and open the private loopback URL. The same Models panel shows observed executions first, followed by the original decision and any verified feedback. Simulation uses native routing without starting an agent or consuming exploration slots. Directory and login probes may be cached for 15 seconds. The 7/30-day view compares saved scores by host, task, model, effort and channel. A change in task constraints can move the score even when model performance is unchanged.
 
@@ -93,11 +93,28 @@ swarm-dispatch --host codex --task scout_daemon
 swarm-models --host agy
 ```
 
-A preview never consumes a trial. Bind native dispatches with --dispatch-id and --session-id. Use the returned task name and follow the host guide under skills/swarm-mix/references. Use --run only for approved text over authorized CLI channels. The --host argument selects the caller policy. It cannot prove that an interactive host launched a CLI. The panel distinguishes native carriers from CLI executions. Actual model and effort are tracked independently from the request. Unknown values stay unknown. Quality requires a confirmed verdict and artifact ID.
+A preview never consumes a trial. Bind native dispatches with `--dispatch-id` and `--session-id`. Use the returned task name and follow the host guide under `skills/swarm-mix/references`. Use `--run` only for approved text over authorized CLI or configured external channels. The `--host` argument selects the caller policy. It cannot prove that an interactive host launched a CLI. The panel distinguishes native carriers from CLI executions. Actual model and effort are tracked independently from the request. Unknown values stay unknown. Quality requires a confirmed verdict and artifact ID.
+
+## External Providers & Auto-Discovered CLIs (`providers.json`)
+
+Swarm Mix 2.6.0 extends routing, cross-family verification, and token tracking beyond the three built-in hosts:
+
+- **Zero-config CLI auto-discovery**: Automatically detects installed and authenticated `qwen-cli` (`qwen`), `opencode-cli` (`opencode`), and `cursor-agent-cli` (`cursor-agent` / `agent`) binaries and exposes them in `swarm-router` and `swarm-dispatch --run`.
+- **Custom CLI & OpenAI-compatible endpoints**: Place an optional config at `~/.config/swarm-mix/providers.json` (or set `$SWARM_MIX_PROVIDERS`) starting from [`skills/swarm-mix/data/providers.example.json`](skills/swarm-mix/data/providers.example.json) to override/disable presets, register `generic-cli` adapters, or connect `openai-compat` endpoints (such as DeepSeek, DashScope Qwen, or local Ollama). HTTP providers reference `api_key_env` variable names only and never store raw secrets in JSON.
+- **Capability gating & health cooldown**: `text_only` providers (such as `openai-compat`) are restricted to bounded text runs (`--run`) and `cross_verify`, while agentic coding tasks require `agent_tools`. Transport failures automatically trigger a 5-minute cooldown so routing falls back cleanly. Set `SWARM_MIX_EXTERNAL_PROVIDERS=0` to disable external discovery.
+- **Unified token billing**: External executions emit `[SWARM_BRIDGE_USAGE]` telemetry and roll up automatically in `swarm-tokens` and the Antigravity `Swarm Mix` sidecar panel.
+
+```bash
+mkdir -p ~/.config/swarm-mix
+cp skills/swarm-mix/data/providers.example.json ~/.config/swarm-mix/providers.json
+swarm-router --host auto -m
+echo "Review this diff" | swarm-dispatch --host agy --task cross_verify --channel qwen-cli --run
+```
+
 ## Token Observability (`Swarm Mix` Sidecar UI & `swarm-tokens`)
 
 - **Adaptive routing** combines available catalogs, capability priors and task-specific execution evidence. Quality requires a confirmed verdict tied to an execution and artifact. See [Codex setup and limits](skills/swarm-mix/references/codex.md).
-- **Native Antigravity Sidecar Panel**: Open **Swarm Mix** from the conversation `+` header menu (or `[Swarm Mix](sidecar://swarm-mix/swarm_board/)`) for live per-tier allocation bars, inline member token burn, session switching, board filtering, and the **Models** capability/routing tab.
+- **Native Antigravity Sidecar Panel**: Open **Swarm Mix** from the conversation `+` header menu (or `[Swarm Mix](sidecar://swarm-mix/swarm_board/)`) for live per-tier allocation bars, inline member & external-bridge token burn, per-run Swarm drill-down, compact board summaries, and the **Models** capability/routing tab.
 - **Cross-Host CLIs (`swarm-tokens` & `swarm-router`)**: Ask your agent *"Show token usage for my latest Swarm"*, or run in your terminal:
 
 ```bash
