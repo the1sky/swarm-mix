@@ -1,0 +1,99 @@
+{
+  "schema_version": "1.0",
+  "auto_discover": {
+    "qwen-cli": true,
+    "opencode-cli": true,
+    "cursor-agent-cli": true
+  },
+  "providers": [
+    {
+      "id": "qwen-cli",
+      "type": "cli",
+      "preset": "qwen-cli",
+      "enabled": true,
+      "bin_env": "SWARM_MIX_QWEN_BIN",
+      "capabilities": ["agent_tools", "text_only"],
+      "models": [
+        { "id": "qwen3-coder-max", "vendor": "qwen", "tier": "l1", "context_window": 256000 },
+        { "id": "qwen3-coder-plus", "vendor": "qwen", "tier": "l2", "context_window": 256000 }
+      ]
+    },
+    {
+      "id": "opencode-cli",
+      "type": "cli",
+      "preset": "opencode-cli",
+      "enabled": true,
+      "bin_env": "SWARM_MIX_OPENCODE_BIN",
+      "capabilities": ["agent_tools", "text_only"],
+      "discover_models": true,
+      "models": []
+    },
+    {
+      "id": "cursor-agent-cli",
+      "type": "cli",
+      "preset": "cursor-agent-cli",
+      "enabled": true,
+      "bin_env": "SWARM_MIX_CURSOR_AGENT_BIN",
+      "mode": "ask",
+      "capabilities": ["agent_tools", "text_only"],
+      "models": [
+        { "id": "sonnet-4.5", "vendor": "anthropic", "tier": "l2", "context_window": 200000 },
+        { "id": "gpt-5", "vendor": "openai", "tier": "l1", "context_window": 272000 }
+      ]
+    },
+    {
+      "id": "custom-cli-example",
+      "type": "cli",
+      "preset": "generic-cli",
+      "enabled": false,
+      "binary": "my-agent-cli",
+      "command": ["{binary}", "--model", "{model}", "--print"],
+      "stdin": true,
+      "output_format": "text",
+      "capabilities": ["agent_tools", "text_only"],
+      "models": [
+        { "id": "my-model-v1", "vendor": "other", "tier": "l2", "context_window": 128000 }
+      ]
+    },
+    {
+      "id": "deepseek-api",
+      "type": "openai-compat",
+      "enabled": false,
+      "base_url": "https://api.deepseek.com/v1",
+      "api_key_env": "DEEPSEEK_API_KEY",
+      "vendor": "deepseek",
+      "capabilities": ["text_only"],
+      "discover_models": false,
+      "timeout_seconds": 120,
+      "models": [
+        { "id": "deepseek-reasoner", "vendor": "deepseek", "tier": "l1", "context_window": 128000 },
+        { "id": "deepseek-chat", "vendor": "deepseek", "tier": "l2", "context_window": 128000 }
+      ]
+    },
+    {
+      "id": "dashscope-qwen",
+      "type": "openai-compat",
+      "enabled": false,
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "api_key_env": "DASHSCOPE_API_KEY",
+      "vendor": "qwen",
+      "capabilities": ["text_only"],
+      "discover_models": false,
+      "timeout_seconds": 120,
+      "models": [
+        { "id": "qwen3-coder-plus", "vendor": "qwen", "tier": "l2", "context_window": 256000 }
+      ]
+    },
+    {
+      "id": "ollama-local",
+      "type": "openai-compat",
+      "enabled": false,
+      "base_url": "http://127.0.0.1:11434/v1",
+      "vendor": "other",
+      "capabilities": ["text_only"],
+      "discover_models": true,
+      "timeout_seconds": 90,
+      "models": []
+    }
+  ]
+}

@@ -45,6 +45,7 @@ class TestModelRouterStandaloneAndAdaptive(unittest.TestCase):
             "SWARM_MIX_AGY_BIN": "none",
             "SWARM_MIX_CODEX_BIN": "none",
             "SWARM_MIX_CLAUDE_BIN": "none",
+            "SWARM_MIX_EXTERNAL_PROVIDERS": "0",
             "OPENAI_API_KEY": "",
         }
         env.update(extra)

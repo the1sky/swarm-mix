@@ -1382,9 +1382,16 @@ async function inspectViaPython(appData, host, targetId, fullSession) {
     const d = JSON.parse(raw);
     const rawAgents = Array.isArray(d.agents) ? d.agents : [];
     const bridgeByBase = new Map();
+    const isBridgeEntry = (a) => {
+      if (!a || typeof a.name !== 'string') return false;
+      const role = String(a.role || '');
+      if (role === 'coordinator' || role === 'worker' || role === 'subagent' || role.startsWith('helper(')) return false;
+      return /\[[^\]]+\]$/.test(a.name);
+    };
+    const stripBridgeTag = (name) => name.replace(/\[[^\]]+\]$/, '');
     for (const a of rawAgents) {
-      if (a.role === 'codex-bridge' && typeof a.name === 'string' && a.name.endsWith('[codex]')) {
-        const base = a.name.slice(0, -7);
+      if (isBridgeEntry(a)) {
+        const base = stripBridgeTag(a.name);
         const arr = bridgeByBase.get(base) || [];
         arr.push(a);
         bridgeByBase.set(base, arr);
@@ -1392,7 +1399,7 @@ async function inspectViaPython(appData, host, targetId, fullSession) {
     }
     const agents = [];
     for (const a of rawAgents) {
-      if (a.role === 'codex-bridge' && typeof a.name === 'string' && a.name.endsWith('[codex]')) continue;
+      if (isBridgeEntry(a)) continue;
       const cbs = bridgeByBase.get(a.name) || [];
       const shTurns = a.turns || 0;
       const shIn = a.input_tokens || 0;

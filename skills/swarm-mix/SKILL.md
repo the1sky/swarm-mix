@@ -13,7 +13,7 @@ description: 跨平台多代理三级算力分流与跨模型家族互审，支�
 - 接入受信任 CI 时，先同步真实执行，再由验收方按插件根目录 docs/feedback.md 绑定唯一作者产物和检查清单。使用 swarm-router feedback run 执行已授权的验收套件或由独立验收方导入结构化结果。代理不得自行给自己的输出标记验收通过，未核实的普通工具退出码不得作为质量判断。
 
 - `swarm-router --host agy|claude|codex -m` 查询建议。五维能力用于模型匹配，六项决策权重按风险、时限、相对成本上限、复杂度、容量与同类执行反馈计算。
-- `swarm-dispatch --host 宿主 --task 任务` 查询原生派单，正式委派使用唯一 --dispatch-id 与真实父会话 --session-id。Codex 角色预检按 Codex 细则执行。加 --run 时只处理经授权的自包含标准输入，由独立 CLI 执行，不额外创建转发代理。可选 --channel agy-cli、claude-cli 或 codex-bridge。高风险场景不强制试用，明确指定模型时不可悄悄换型。
+- `swarm-dispatch --host 宿主 --task 任务` 查询原生派单，正式委派使用唯一 --dispatch-id 与真实父会话 --session-id。Codex 角色预检按 Codex 细则执行。加 --run 时只处理经授权的自包含标准输入，由独立 CLI 或配置的外部端执行，不额外创建转发代理。可选 --channel agy-cli、claude-cli、codex-bridge，或自动发现/配置于 `~/.config/swarm-mix/providers.json` 的外部通道（如 qwen-cli、opencode-cli、cursor-agent-cli、openai-compat；模板见 `data/providers.example.json`）。高风险场景不强制试用，明确指定模型时不可悄悄换型。
 - `swarm-models --host 宿主` 以本机私有地址展示三端派单决策、试用和实绩，按实际宿主打开浏览器。不要转发本机访问地址。
 - 只有已验证的具体产物才执行 `swarm-router record --run-id 执行ID --artifact 产物版本 --verdict 结论`。编码结论为 first_pass 或 reworked，互审结论为 confirmed_defect、confirmed_clean、false_positive 或 missed_defect。猜测、未登录、超时或多人混合结论不得记为质量失败。
 - 互审显式传作者家族。回读实际模型、工具退出码和证据后作出最终判断。身份不符时，不把执行当作指定模型已通过。未经授权不得对外发送任务内容或扩大权限。

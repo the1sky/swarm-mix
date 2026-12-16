@@ -202,15 +202,25 @@ def _sum_agy_transcript(
 _TASK_LOG_NAME_RE = re.compile(r"(task-\d+\.log)\b")
 
 
-def _parse_codex_bridge_lines(text: str) -> List[Tuple[str, int, int, int, int]]:
-    tag = "[CODEX_BRIDGE_USAGE] {"
-    out: List[Tuple[str, int, int, int, int]] = []
+def _parse_external_bridge_lines(text: str) -> List[Tuple[str, str, int, int, int, int]]:
+    tags = (
+        ("[CODEX_BRIDGE_USAGE] ", "codex-bridge"),
+        ("[SWARM_BRIDGE_USAGE] ", "external-bridge"),
+    )
+    out: List[Tuple[str, str, int, int, int, int]] = []
     for raw_line in text.splitlines():
         s = raw_line.strip()
-        if not (s.startswith(tag) and s.endswith("}")):
+        matched_prefix = None
+        default_channel = None
+        for prefix, dch in tags:
+            if s.startswith(prefix + "{") and s.endswith("}"):
+                matched_prefix = prefix
+                default_channel = dch
+                break
+        if not matched_prefix:
             continue
         try:
-            payload = json.loads(s[len("[CODEX_BRIDGE_USAGE] "):])
+            payload = json.loads(s[len(matched_prefix):])
         except Exception:
             continue
         if not isinstance(payload, dict):
@@ -218,41 +228,47 @@ def _parse_codex_bridge_lines(text: str) -> List[Tuple[str, int, int, int, int]]
         mname = payload.get("model")
         if not isinstance(mname, str) or not mname.strip():
             continue
+        channel = str(payload.get("channel") or default_channel).strip() or str(default_channel)
         t = _safe_int(payload.get("turns"))
         i = _safe_int(payload.get("input_tokens"))
         c = _safe_int(payload.get("cache_read_tokens"))
         o = _safe_int(payload.get("output_tokens"))
         if t <= 0 and i <= 0 and o <= 0:
             continue
-        out.append((mname.strip(), t, i, c, o))
+        out.append((channel, mname.strip(), t, i, c, o))
     return out
 
 
-def _extract_codex_bridge_usages(
+def _parse_codex_bridge_lines(text: str) -> List[Tuple[str, int, int, int, int]]:
+    return [(m, t, i, c, o) for ch, m, t, i, c, o in _parse_external_bridge_lines(text) if ch == "codex-bridge"]
+
+
+def _extract_external_bridge_usages(
     transcript_path: Path,
     min_step_index: Optional[int] = None,
     max_step_index: Optional[int] = None,
-) -> Dict[str, Tuple[int, int, int, int]]:
+) -> Dict[Tuple[str, str], Tuple[int, int, int, int]]:
     """
-    Extract bridged OpenAI Codex CLI token telemetry emitted by `codex_bridge.py`
-    (`[CODEX_BRIDGE_USAGE] {"model": ..., "turns": ..., "input_tokens": ..., ...}`)
+    Extract bridged external CLI/HTTP token telemetry emitted by `codex_bridge.py`
+    (`[CODEX_BRIDGE_USAGE] {...}`) or `swarm_dispatch.py` (`[SWARM_BRIDGE_USAGE] {...}`)
     inside synchronous (`GENERIC`) and backgrounded (`SYSTEM_MESSAGE` + `tasks/task-*.log`)
-    Antigravity tool results. Returns {model: (turns, in, cache, out)}.
+    Antigravity tool results. Returns {(channel, model): (turns, in, cache, out)}.
     """
-    agg: Dict[str, Tuple[int, int, int, int]] = {}
+    agg: Dict[Tuple[str, str], Tuple[int, int, int, int]] = {}
     tasks_dir = transcript_path.parent.parent / "tasks"
     parsed_task_logs: Set[str] = set()
 
-    def _add_items(items: List[Tuple[str, int, int, int, int]]) -> None:
-        for mname, t, i, c, o in items:
-            prev = agg.get(mname, (0, 0, 0, 0))
-            agg[mname] = (prev[0] + t, prev[1] + i, prev[2] + c, prev[3] + o)
+    def _add_items(items: List[Tuple[str, str, int, int, int, int]]) -> None:
+        for ch, mname, t, i, c, o in items:
+            key = (ch, mname)
+            prev = agg.get(key, (0, 0, 0, 0))
+            agg[key] = (prev[0] + t, prev[1] + i, prev[2] + c, prev[3] + o)
 
     if transcript_path.is_file():
         try:
             with transcript_path.open("r", encoding="utf-8", errors="replace") as f:
                 for line in f:
-                    if "[CODEX_BRIDGE_USAGE]" not in line and "tasks/task-" not in line:
+                    if "[CODEX_BRIDGE_USAGE]" not in line and "[SWARM_BRIDGE_USAGE]" not in line and "tasks/task-" not in line:
                         continue
                     try:
                         d = json.loads(line)
@@ -275,13 +291,13 @@ def _extract_codex_bridge_usages(
                     if dtype == "GENERIC":
                         if '"messages":[' in content or ('"head":' in content and '"seq":' in content):
                             continue
-                        _add_items(_parse_codex_bridge_lines(content))
+                        _add_items(_parse_external_bridge_lines(content))
                     else:
                         ref_logs = _TASK_LOG_NAME_RE.findall(content)
                         fresh_refs = [lg for lg in ref_logs if lg not in parsed_task_logs]
                         if ref_logs and not fresh_refs:
                             continue
-                        direct_items = _parse_codex_bridge_lines(content)
+                        direct_items = _parse_external_bridge_lines(content)
                         if direct_items:
                             _add_items(direct_items)
                             parsed_task_logs.update(ref_logs)
@@ -291,7 +307,7 @@ def _extract_codex_bridge_usages(
                                 tf = tasks_dir / lg
                                 if tf.is_file():
                                     try:
-                                        _add_items(_parse_codex_bridge_lines(tf.read_text(encoding="utf-8", errors="replace")))
+                                        _add_items(_parse_external_bridge_lines(tf.read_text(encoding="utf-8", errors="replace")))
                                     except OSError:
                                         pass
         except OSError:
@@ -304,12 +320,27 @@ def _extract_codex_bridge_usages(
                     continue
                 parsed_task_logs.add(tf.name)
                 txt = tf.read_text(encoding="utf-8", errors="replace")
-                if "[CODEX_BRIDGE_USAGE]" in txt:
-                    _add_items(_parse_codex_bridge_lines(txt))
+                if "[CODEX_BRIDGE_USAGE]" in txt or "[SWARM_BRIDGE_USAGE]" in txt:
+                    _add_items(_parse_external_bridge_lines(txt))
         except OSError:
             pass
 
     return agg
+
+
+def _extract_codex_bridge_usages(
+    transcript_path: Path,
+    min_step_index: Optional[int] = None,
+    max_step_index: Optional[int] = None,
+) -> Dict[str, Tuple[int, int, int, int]]:
+    out: Dict[str, Tuple[int, int, int, int]] = {}
+    for (ch, mname), vals in _extract_external_bridge_usages(
+        transcript_path, min_step_index=min_step_index, max_step_index=max_step_index
+    ).items():
+        if ch == "codex-bridge":
+            prev = out.get(mname, (0, 0, 0, 0))
+            out[mname] = (prev[0] + vals[0], prev[1] + vals[1], prev[2] + vals[2], prev[3] + vals[3])
+    return out
 
 
 def _ingest_members_json_text(content: str, members: Dict[str, Dict[str, str]]) -> Optional[str]:
@@ -609,13 +640,14 @@ def discover_agy_sessions(
                     agent_id=root_cid[:8],
                 )
             ]
-            for cb_model, (cb_t, cb_in, cb_cache, cb_out) in _extract_codex_bridge_usages(
+            for (cb_ch, cb_model), (cb_t, cb_in, cb_cache, cb_out) in _extract_external_bridge_usages(
                 parent_tp, min_step_index=min_coord_step, max_step_index=max_coord_step
             ).items():
+                cb_tag = "codex" if cb_ch == "codex-bridge" else cb_ch
                 agents.append(
                     AgentUsage(
-                        name="coordinator[codex]",
-                        role="codex-bridge",
+                        name=f"coordinator[{cb_tag}]",
+                        role=cb_ch,
                         model=cb_model,
                         state=coord_state,
                         turns=cb_t,
@@ -662,11 +694,12 @@ def discover_agy_sessions(
                         agent_id=cid[:8],
                     )
                 )
-                for cb_model, (cb_t, cb_in, cb_cache, cb_out) in _extract_codex_bridge_usages(tp).items():
+                for (cb_ch, cb_model), (cb_t, cb_in, cb_cache, cb_out) in _extract_external_bridge_usages(tp).items():
+                    cb_tag = "codex" if cb_ch == "codex-bridge" else cb_ch
                     agents.append(
                         AgentUsage(
-                            name=f"{display_name}[codex]",
-                            role="codex-bridge",
+                            name=f"{display_name}[{cb_tag}]",
+                            role=cb_ch,
                             model=cb_model,
                             state=state,
                             turns=cb_t,

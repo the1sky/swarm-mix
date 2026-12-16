@@ -18,6 +18,7 @@ import agy_bridge
 import codex_bridge
 import journal
 import model_router as mr
+import provider_bridge
 
 ROOT = Path(__file__).resolve().parents[3]
 HOSTS = ("agy", "claude", "codex")
@@ -304,13 +305,34 @@ def execute(result, text, session=None, retry_of=None):
             actual, answer, tokens, cost = _codex(text, mid, effort)
         elif result["channel"] == "claude-cli":
             actual, answer, tokens, cost = _claude(text, mid, effort)
+        elif provider_bridge.is_external_channel(result["channel"]):
+            res = provider_bridge.run_provider(result["channel"], mid, effort, text)
+            actual = res["actual_model"]
+            answer = res["answer"]
+            tokens = res["tokens"]
+            cost = res["cost"]
+            usage["model_observed_mode"] = res.get("model_observed_mode", "declared")
+            if res.get("input_tokens") is not None or res.get("output_tokens") is not None:
+                usage["bridge_telemetry"] = {
+                    "channel": result["channel"],
+                    "model": actual,
+                    "turns": 1,
+                    "input_tokens": res.get("input_tokens") or 0,
+                    "cache_read_tokens": res.get("cache_read_tokens") or 0,
+                    "output_tokens": res.get("output_tokens") or 0,
+                }
         else:
             raise ValueError("Only explicit CLI routes can be executed")
         if not answer.strip():
             raise ValueError("Empty response")
-        if mr.canonicalize_model_id(actual)[0] != mr.canonicalize_model_id(mid)[0]:
+        if usage.get("model_observed_mode", "observed") == "observed" and mr.canonicalize_model_id(actual)[0] != mr.canonicalize_model_id(mid)[0]:
             raise ValueError("Requested and actual models differ")
         status = "success"
+        if usage.get("bridge_telemetry"):
+            print(
+                "[SWARM_BRIDGE_USAGE] " + json.dumps(usage["bridge_telemetry"], ensure_ascii=False),
+                file=sys.stderr,
+            )
         return answer
     except (TimeoutError, subprocess.TimeoutExpired):
         status = "timeout"
@@ -378,7 +400,7 @@ def main(argv=None):
         return 0
     p.add_argument("--host", choices=HOSTS, required=True)
     p.add_argument("--task", required=True)
-    p.add_argument("--channel", choices=("native", "auto", "agy-cli", "claude-cli", "codex-bridge"))
+    p.add_argument("--channel", help="Execution channel: native, auto, agy-cli, claude-cli, codex-bridge, or a configured external provider ID")
     p.add_argument("--run", action="store_true", help="Execute an authorized text task from stdin")
     p.add_argument("--model")
     p.add_argument("--family")
@@ -393,6 +415,9 @@ def main(argv=None):
     opts = p.parse_args(argv)
     context = mr.pressures(opts, p)
     channel = opts.channel or ("auto" if opts.run else "native")
+    builtin_channels = ("native", "auto", "agy-cli", "claude-cli", "codex-bridge")
+    if channel not in builtin_channels and not provider_bridge.is_external_channel(channel):
+        p.error(f"Unknown channel: {channel}")
     if (
         opts.dispatch_id
         and not opts.run
@@ -423,6 +448,13 @@ def main(argv=None):
             agy_ids = {mid for variants in routes.values() for mid in variants.values()}
         except (RuntimeError, OSError, subprocess.SubprocessError):
             blocked.append("agy-cli")
+    if opts.run:
+        ext_targets = provider_bridge.list_external_channel_ids() if channel == "auto" else (
+            [channel] if provider_bridge.is_external_channel(channel) else []
+        )
+        for ext_id in ext_targets:
+            if not provider_bridge.probe_external_channel(ext_id).get("available"):
+                blocked.append(ext_id)
     if opts.agy_models_json:
         data = json.loads(opts.agy_models_json)
         if not data.get("models") or not all(SAFE.fullmatch(v) for v in data["models"]):

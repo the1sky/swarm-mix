@@ -22,6 +22,7 @@ class ModelSimulation(unittest.TestCase):
             "SWARM_MIX_AGY_BIN": "none",
             "SWARM_MIX_CLAUDE_BIN": "none",
             "SWARM_MIX_CODEX_BIN": "none",
+            "SWARM_MIX_EXTERNAL_PROVIDERS": "0",
             "SWARM_MIX_SESSION_CATALOG": "",
         }))
         self.enterContext(patch.object(

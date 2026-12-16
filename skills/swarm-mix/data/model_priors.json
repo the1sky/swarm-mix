@@ -323,6 +323,16 @@
       "l2": { "architecture_refactor": 0.87, "algorithm_state": 0.89, "frontend_multimodal": 0.84, "bug_hunting": 0.88, "throughput_efficiency": 0.81 },
       "l3": { "architecture_refactor": 0.73, "algorithm_state": 0.74, "frontend_multimodal": 0.73, "bug_hunting": 0.72, "throughput_efficiency": 0.94 }
     },
+    "deepseek": {
+      "l1": { "architecture_refactor": 0.90, "algorithm_state": 0.92, "frontend_multimodal": 0.80, "bug_hunting": 0.90, "throughput_efficiency": 0.62 },
+      "l2": { "architecture_refactor": 0.84, "algorithm_state": 0.86, "frontend_multimodal": 0.78, "bug_hunting": 0.85, "throughput_efficiency": 0.84 },
+      "l3": { "architecture_refactor": 0.70, "algorithm_state": 0.72, "frontend_multimodal": 0.66, "bug_hunting": 0.70, "throughput_efficiency": 0.93 }
+    },
+    "qwen": {
+      "l1": { "architecture_refactor": 0.89, "algorithm_state": 0.90, "frontend_multimodal": 0.84, "bug_hunting": 0.89, "throughput_efficiency": 0.64 },
+      "l2": { "architecture_refactor": 0.83, "algorithm_state": 0.84, "frontend_multimodal": 0.80, "bug_hunting": 0.83, "throughput_efficiency": 0.83 },
+      "l3": { "architecture_refactor": 0.69, "algorithm_state": 0.70, "frontend_multimodal": 0.68, "bug_hunting": 0.68, "throughput_efficiency": 0.92 }
+    },
     "other": {
       "l1": { "architecture_refactor": 0.88, "algorithm_state": 0.88, "frontend_multimodal": 0.84, "bug_hunting": 0.88, "throughput_efficiency": 0.60 },
       "l2": { "architecture_refactor": 0.82, "algorithm_state": 0.82, "frontend_multimodal": 0.80, "bug_hunting": 0.82, "throughput_efficiency": 0.80 },

@@ -120,20 +120,26 @@ def infer_vendor_and_tier(base_id: str, priority: Optional[int] = None) -> Tuple
         vendor = "google"
     elif "deepseek" in m:
         vendor = "deepseek"
+    elif "qwen" in m:
+        vendor = "qwen"
+    elif "kimi" in m or "moonshot" in m:
+        vendor = "moonshot"
+    elif "glm" in m:
+        vendor = "zhipu"
     elif "claude" in m or m in ("opus", "sonnet", "haiku"):
         vendor = "anthropic"
     elif "gpt-oss" in m:
         vendor = "openai-oss"
-    elif m.startswith(("gpt-", "o1", "o3", "o4", "codex")):
+    elif m.startswith(("gpt-", "o1", "o3", "o4", "codex")) or "/gpt-" in m:
         vendor = "openai"
     else:
         vendor = "other"
 
-    if any(k in m for k in ("hydrogen", "flash", "mini", "nano", "haiku", "luna", "lite", "oss")):
+    if any(k in m for k in ("hydrogen", "flash", "mini", "nano", "haiku", "luna", "lite", "oss", "turbo")):
         tier = "l3"
-    elif any(k in m for k in ("argon", "sonnet", "sol", "terra")):
+    elif any(k in m for k in ("argon", "sonnet", "sol", "terra", "plus", "chat")):
         tier = "l2"
-    elif any(k in m for k in ("carbon", "opus", "astra", "pro", "o3")):
+    elif any(k in m for k in ("carbon", "opus", "astra", "pro", "o3", "max", "reasoner")):
         tier = "l1"
     elif priority is not None:
         tier = "l1" if priority <= 1 else ("l3" if priority == 3 else "l2")
@@ -947,10 +953,13 @@ def score_candidate(
         auto_discovered = False
     else:
         vendor, tier = infer_vendor_and_tier(base_id, prio)
+        if cand.get("vendor_hint") and vendor == "other":
+            vendor = str(cand["vendor_hint"]).strip().lower() or vendor
+        if cand.get("tier_hint") in ("l1", "l2", "l3"):
+            tier = str(cand["tier_hint"])
         lineage, ver = parse_model_lineage(base_id, vendor, tier)
-        vt_defaults = (priors_doc.get("vendor_tier_defaults") or {}).get(
-            vendor if vendor in ("google", "anthropic", "openai") else "other", {}
-        )
+        all_vt = priors_doc.get("vendor_tier_defaults") or {}
+        vt_defaults = all_vt.get(vendor) or all_vt.get("other", {})
         raw_scores = _extrapolate_new_generation_prior(
             base_id, vendor, tier, lineage, ver, model_cards, vt_defaults
         )
@@ -974,6 +983,8 @@ def score_candidate(
 
     qpct = cand.get("quota_pct")
     quota_exhausted = qpct is not None and qpct <= 0.0
+    cooling = bool(cand.get("cooling"))
+    capabilities = list(cand.get("capabilities") or ["agent_tools", "text_only"])
     cost_units, cost_tier = estimate_cost_profile(vendor, tier, effort)
     qual_mean = (
         scores["architecture_refactor"] * 0.30
@@ -1002,7 +1013,9 @@ def score_candidate(
         "context_window": ctx_window,
         "modalities": modalities,
         "quota_pct": qpct,
-        "available": not quota_exhausted,
+        "available": not quota_exhausted and not cooling,
+        "unavailable_reason": "recent_transport_failure" if cooling else ("quota_exhausted" if quota_exhausted else None),
+        "capabilities": capabilities,
         "prior_source": prior_source,
         "auto_discovered": auto_discovered,
         "is_new": is_recent_new,
@@ -1277,6 +1290,15 @@ def compute_routing_plan(
                 model["channel"]={"agy":"agy-cli","claude":"claude-cli","codex":"codex-bridge"}[resolved_host]
         raw_candidates = [m for m in raw_candidates if not m["id"].startswith("swarm/")]
 
+    if (SCRIPT_DIR / "provider_bridge.py").is_file():
+        if str(SCRIPT_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPT_DIR))
+        import provider_bridge as _pb
+        ext_pools, ext_candidates, _ = _pb.discover_external_pools(read_only=read_only)
+        for ek, ev in ext_pools.items():
+            pools.setdefault(ek, ev)
+        raw_candidates.extend(ext_candidates)
+
     # Persist & flag newly discovered models outside static `model_priors.json`
     static_cards = priors_doc.get("models") or {}
     cand_meta = []
@@ -1378,6 +1400,9 @@ def compute_routing_plan(
         for m in eligible:
             if context.get("max_cost_units") is not None and m["cost_units"] > context["max_cost_units"]:
                 continue
+            caps = set(m.get("capabilities") or ("agent_tools", "text_only"))
+            if not cli_execution and task_key != "cross_verify" and "agent_tools" not in caps:
+                continue
             fit = sum(float(weights.get(d, 0)) * m["scores"][d] for d in DIMS)
             if fit < context.get("min_fit", 0):
                 continue
@@ -1419,7 +1444,8 @@ def compute_routing_plan(
                       "policy": policy, "capability": round(fit, 6), "cost_units": m["cost_units"],
                       "superseded": bool(m.get("superseded_by")), "trial_eligible": quota is None or quota >= .15,
                       "components": components, "samples": stats["samples"], "assessed": stats["assessed"],
-                      "updated": stats["updated"], "execution_channel": channel}
+                      "updated": stats["updated"], "execution_channel": channel,
+                      "capabilities": m.get("capabilities") or ["agent_tools", "text_only"]}
             ranked.append((score, m, detail))
 
         ranked.sort(key=lambda x: x[0], reverse=True)

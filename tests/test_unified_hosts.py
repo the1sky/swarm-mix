@@ -33,6 +33,7 @@ class HostTests(unittest.TestCase):
                 "SWARM_MIX_AGY_BIN": "none",
                 "SWARM_MIX_CODEX_BIN": "none",
                 "SWARM_MIX_CLAUDE_BIN": "none",
+                "SWARM_MIX_EXTERNAL_PROVIDERS": "0",
             },
         )
         env.start()
