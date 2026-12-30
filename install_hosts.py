@@ -40,16 +40,58 @@ def manifest_check():
             raise ValueError(f"Version drift in {path.name}")
 
 
-def codex_route():
-    """Plugin registration may change plugin keys, never change the user's routing."""
+def codex_config():
     try:
         import tomllib
     except ImportError:
         import tomli as tomllib
     config = HOME / ".codex/config.toml"
-    data = tomllib.loads(config.read_text(encoding="utf-8")) if config.exists() else {}
+    return tomllib.loads(config.read_text(encoding="utf-8")) if config.exists() else {}
+
+
+def codex_route():
+    """Plugin registration may change plugin keys, never change the user's routing."""
+    data = codex_config()
     return {key: data.get(key) for key in ("model", "model_provider", "model_catalog_json",
             "model_providers", "openai_base_url", "chatgpt_base_url", "profile")}
+
+
+def refresh_local_codex(codex):
+    """Only refresh an enabled, already registered local checkout. Never change its grant."""
+    config = codex_config()
+    market = config.get("marketplaces", {}).get("swarm-mix-local", {})
+    if (market.get("source_type") != "local" or market.get("source") != str(ROOT)
+            or config.get("plugins", {}).get(PLUGIN, {}).get("enabled") is not True):
+        return False
+    relative = Path("plugins/cache/swarm-mix-local/swarm-mix") / VERSION
+    target = HOME / ".codex" / relative
+    if target.resolve() != target or target.is_symlink():
+        raise RuntimeError("Unexpected Codex cache symlink")
+    if (target / "plugin.json").is_file():
+        return True  # Managed files and version are verified by the common install path.
+    if target.exists():
+        raise RuntimeError("Incomplete Codex cache directory. Preserving existing files.")
+    # The full app may wait on unrelated remote marketplaces. Resolve the local
+    # package with the host CLI in a temporary home without copying login state.
+    with tempfile.TemporaryDirectory(prefix="swarm-plugin-") as tmp:
+        env = dict(os.environ, CODEX_HOME=tmp)
+        def run(*args):
+            return subprocess.run([codex, "plugin", *args], env=env, stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, check=True, timeout=45).stdout
+        run("marketplace", "add", str(ROOT))
+        run("add", PLUGIN, "--json")
+        listing = json.loads(run("list", "--marketplace", "swarm-mix-local", "--json"))
+        if not any(row.get("pluginId") == PLUGIN and row.get("version") == VERSION
+                   and row.get("installed") and row.get("enabled")
+                   and row.get("source", {}).get("path") == str(ROOT)
+                   for row in listing.get("installed", [])):
+            raise RuntimeError("Codex did not validate the expected local release")
+        if not all(same(ROOT / f, Path(tmp) / relative / f) for f in files()):
+            raise RuntimeError("Staged Codex package differs from checkout")
+        if codex_config() != config or target.exists() or target.resolve() != target:
+            raise RuntimeError("Codex registry changed while staging. Retry the installation.")
+        replace(ROOT, target, package=True)
+    return True
 
 
 def files():
@@ -239,7 +281,7 @@ def main():
                 ):
                     if not quiet([codex, "plugin", "marketplace", "add", str(ROOT)]):
                         raise RuntimeError("Codex local marketplace registration failed")
-                if not quiet([codex, "plugin", "add", PLUGIN, "--json"]):
+                if not refresh_local_codex(codex) and not quiet([codex, "plugin", "add", PLUGIN, "--json"]):
                     raise RuntimeError("Codex local plugin update failed")
                 if codex_route() != route:
                     raise RuntimeError("Codex routing changed during registration. Check concurrent edits.")

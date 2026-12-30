@@ -14,6 +14,8 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "platforms/codex/models"))
+sys.path.insert(0, str(ROOT))
+import install_hosts
 import launcher
 import models_data
 import model_router
@@ -23,7 +25,7 @@ import route_health
 
 class NativeChannels(unittest.TestCase):
     def setUp(self):
-        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())) / ".codex"
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / ".codex"
         self.home.mkdir()
         self.cfg = self.home / "config.toml"
         self.cfg.write_text('model_provider = "openai"\nmodel = "gpt-test"\n')
@@ -162,3 +164,33 @@ class NativeChannels(unittest.TestCase):
         cli = self.home.parent / ".local/bin/swarm-codex"
         self.assertEqual(subprocess.check_output([cli, "--version"], text=True).strip(),
                          json.loads((ROOT / "plugin.json").read_text())["version"])
+
+    def test_registered_upgrade_is_local_and_checks_host_result(self):
+        i = install_hosts
+        self.cfg.write_text('[marketplaces.swarm-mix-local]\nsource_type="local"\nsource='
+                            + json.dumps(str(ROOT)) + '\n[plugins."swarm-mix@swarm-mix-local"]\nenabled=true\n')
+        relative = Path("plugins/cache/swarm-mix-local/swarm-mix") / i.VERSION
+        target = self.home / relative
+        original = self.cfg.read_bytes()
+        with patch.object(i, "HOME", self.home.parent), patch.object(i.subprocess, "run") as run:
+            run.return_value.stdout = '{"installed":[]}'
+            with self.assertRaises(RuntimeError):
+                i.refresh_local_codex("codex")
+            self.assertFalse(target.exists())
+            def host(cmd, **kwargs):
+                tmp = Path(kwargs["env"]["CODEX_HOME"])
+                self.assertNotEqual(tmp, self.home)
+                if cmd[2] == "add":
+                    i.replace(ROOT, tmp / relative, package=True)
+                row = dict(pluginId=i.PLUGIN, version=i.VERSION, installed=True,
+                           enabled=True, source={"path": str(ROOT)})
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"installed":[row]}))
+            run.side_effect = host
+            self.assertTrue(i.refresh_local_codex("codex"))
+            self.assertEqual(original, self.cfg.read_bytes())
+            self.assertTrue((target / "plugin.json").is_file())
+            run.reset_mock()
+            self.assertTrue(i.refresh_local_codex("codex"))
+            self.cfg.write_bytes(original.replace(b"enabled=true", b"enabled=false"))
+            self.assertFalse(i.refresh_local_codex("codex"))
+            run.assert_not_called()
