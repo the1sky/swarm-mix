@@ -27,7 +27,7 @@ class PanelTest(unittest.TestCase):
                                      SWARM_MIX_SESSION_CATALOG="", SWARM_MIX_AGY_BIN="none",
                                      SWARM_MIX_CLAUDE_BIN="none", SWARM_MIX_CODEX_BIN="none"))
         slug = "gpt-6.2-sol"
-        (home / "native-router-models.json").write_text(json.dumps({"models": [
+        (home / "models_cache.json").write_text(json.dumps({"models": [
             {"slug": slug, "supported_reasoning_levels": [{"effort": "medium"}]}]}))
         self.enterContext(patch.object(models_data, "read_catalog", return_value=[
             {"model": slug, "supportedReasoningEfforts": [{"reasoningEffort": "medium"}]}]))

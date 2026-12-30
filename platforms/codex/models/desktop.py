@@ -182,7 +182,12 @@ def stage():
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("action",choices=["stage","serve","check","activate","rollback","stop"])
-    action=p.parse_args().action
+    p.add_argument("--allow-global-switch", action="store_true",
+                   help="Explicitly opt into the legacy desktop-wide provider switch")
+    options=p.parse_args()
+    action=options.action
+    if action=="activate" and not options.allow_global_switch:
+        p.error("Global provider changes require --allow-global-switch. Use swarm-codex --mixed for one session.")
     if action=="serve":
         serve()
     elif action=="stage":

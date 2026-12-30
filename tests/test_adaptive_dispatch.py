@@ -82,7 +82,7 @@ class AdaptiveRouting(unittest.TestCase):
     def test_preview_risk_budget_and_static_pin(self):
         models = [{"slug": name, "supported_reasoning_levels": [{"effort":"medium"}]}
                   for name in ("gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.3-astra")]
-        (self.home/"native-router-models.json").write_text(json.dumps({"models":models}))
+        (self.home/"models_cache.json").write_text(json.dumps({"models":models}))
         raw = [{"model":row["slug"], "supportedReasoningEfforts":[{"reasoningEffort":"medium"}]} for row in models]
         def preview(risk="low", **opts):
             with patch.object(md,"read_catalog",return_value=raw):

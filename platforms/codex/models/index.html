@@ -14,14 +14,14 @@
   <main class="layout">
     <header class="top">
       <div>
-        <p class="brand"><span class="signal" aria-hidden="true"></span> Swarm Mix <span class="brand-divider">/</span> 2.6.0</p>
+        <p class="brand"><span class="signal" aria-hidden="true"></span> Swarm Mix <span class="brand-divider">/</span> 2.7.0</p>
         <h1>Models</h1>
       </div>
       <div class="host-controls"><label id="host-scope">当前宿主<select id="active-host"><option value="codex">Codex</option><option value="agy">Antigravity</option><option value="claude">Claude Code</option></select></label>
       <button type="button" id="refresh">刷新数据</button></div>
     </header>
     <nav aria-label="面板视图">
-      <a href="#history">派单回放</a><a href="#routes">评分模拟</a><a href="#trends">评分变化</a><a href="#runs">会话执行</a><a href="#catalog">模型目录</a>
+      <a href="#history">派单回放</a><a href="#routes">评分模拟</a><a href="#trends">评分变化</a><a href="#runs">会话执行</a><a href="#catalog">模型与通道</a>
     </nav>
     <p class="notice" id="notice" role="status">正在读取 Swarm Mix 路由、Codex 目录和本机实单记录…</p>
 
@@ -73,6 +73,11 @@
     </section>
 
     <section id="catalog" hidden aria-labelledby="catalog-heading">
+      <div id="channel-health" hidden>
+        <header class="section-header"><h2>通道检查</h2><span class="section-meta" id="default-route"></span></header>
+        <div id="channel-list"></div>
+        <p class="caption">仅检查本机程序和端口。登录状态可用 swarm-codex --doctor 查询。已有会话的实际通道见「会话执行」。</p>
+      </div>
       <header class="section-header"><h2 id="catalog-heading">宿主模型目录</h2><span class="section-meta" id="catalog-summary"></span></header>
       <div class="catalog-controls">
         <label class="search-label" for="model-search">筛选模型</label>

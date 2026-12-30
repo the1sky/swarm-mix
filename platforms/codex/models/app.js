@@ -181,6 +181,8 @@ function renderRuns(data) {
     role.append(el("strong", run.tier || "其他"), el("span", run.role));
     const model = el("div", "", "model-line");
     model.append(el("code", run.model || "尚无模型记录"));
+    if (run.channel) model.append(badge(run.channel));
+    if (run.failure) model.append(badge(run.failure, "warn"));
     if (run.effort) model.append(el("span", run.effort, "effort"));
     const [state, tone] = RUN_STATE[run.state] || ["状态未知", "neutral"];
     const outcome = el("div", "", "run-outcome");
@@ -193,6 +195,19 @@ function renderRuns(data) {
 }
 
 function renderCatalog(data) {
+  const health = byId("channel-health");
+  health.hidden = !data.routing;
+  const channels = byId("channel-list");
+  channels.replaceChildren();
+  if (data.routing) {
+    byId("default-route").textContent = "新会话默认 · " + data.routing.default;
+    for (const item of data.routing.channels) {
+      const row = el("div", "", "channel-check");
+      row.append(el("strong", item.name), el("span", item.dependency), badge(item.state, item.tone));
+      channels.append(row);
+    }
+    if (data.routing.issue) channels.append(el("p", data.routing.issue, "notice"));
+  }
   const list = byId("catalog-list");
   list.replaceChildren();
   byId("catalog-summary").textContent = data.catalog_available ? `${data.host==="codex"?"model/list":"候选画像，非登录证明"} · ${data.catalog.length} 项` : "目录暂不可用";
@@ -210,6 +225,7 @@ function renderCatalog(data) {
     name.append(el("code", model.id));
     const tags = el("div", "", "signals");
     tags.append(model.hidden ? badge("目录隐藏", "warn") : badge("目录可见", "good"));
+    if (model.channel) tags.append(badge(model.channel));
     if (data.execution.runs.some(run => run.model === model.id && run.state === "completed")) tags.append(badge("本会话实跑", "good"));
     row.append(name, tags, el("p", model.efforts.join(" · ") || "目录未提供推理档位", "efforts"));
     list.append(row);

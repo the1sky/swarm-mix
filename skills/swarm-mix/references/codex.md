@@ -24,9 +24,13 @@
 
 重试预检使用 `--retry-of 前次执行ID`。每个 UTC 日另有全局 12 次试用上限，`--trial-budget` 可进一步下调。未执行、取消的保留名额在 30 分钟后允许模型排到队尾，实际失败不算质量失败。每次派单用不同 ID，预检时不复用其他会话的 ID。
 
-## 1. 混合模型会话
+## 1. 原生与兼容会话
 
-如果当前 Codex 的模型目录已列出 swarm/ 模型，直接在当前线程派单。先核对当前会话可用模型，旧会话可能保留旧提供方。独立入口 `swarm-codex` 仍可单独启动。混合路由依赖本机 OpenCodex 用户服务、native-router-models.json 和 Antigravity CLI。
+`swarm-codex` 默认使用 Codex 自身配置与目录。普通 GPT 任务不启动网关。安装和更新保留现有提供方。`swarm-codex --doctor` 检查本机依赖及 CLI 登录状态。原有全局混合配置经用户授权后可执行 `swarm-codex --migrate-native`，自动备份并保留 `codex -p swarm-compat`。已有会话可能保留原提供方。不要自动关闭运行中的旧服务。
+
+外部任务通过 `swarm-dispatch --host codex --channel claude-cli` 或 `--channel agy-cli` 选择独立通道。Mac Studio 需准备 `mac-studio-deepseek` 配置与本机 oMLX 隧道，再用 `swarm-codex --mac-studio` 启动。指定模型或通道不可用时，报告原因，禁止转交其他模型。
+
+显式选择 `swarm-codex --mixed` 才启动临时混合网关，需要本机 OpenCodex、native-router-models.json 和 Antigravity CLI。先核对当前会话目录中确实存在 `swarm/` 模型。下列工具范围限制仅适用于该路径。
 
 自包含文本任务使用 `--text-only`。需要在具体文件内搜索、读取、打补丁或执行指定测试时使用 `--scoped-tools`。需要任意命令、复杂工具、后台巡检或不允许向外部模型发送材料时，使用普通原生角色，省略这两个参数。只有在允许把范围内代码与工具结果交给 Antigravity 时，才能启用 swarm/ 工具任务。禁止凭据、个人数据和未授权材料。
 

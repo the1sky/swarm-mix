@@ -35,6 +35,21 @@ def manifest_check():
     )
     if versions != {VERSION}:
         raise ValueError("Version drift in plugin manifests")
+    for path in (ROOT / MODELS / "index.html", ROOT / SKILL / "SKILL.md"):
+        if VERSION not in path.read_text(encoding="utf-8"):
+            raise ValueError(f"Version drift in {path.name}")
+
+
+def codex_route():
+    """Plugin registration may change plugin keys, never change the user's routing."""
+    try:
+        import tomllib
+    except ImportError:
+        import tomli as tomllib
+    config = HOME / ".codex/config.toml"
+    data = tomllib.loads(config.read_text(encoding="utf-8")) if config.exists() else {}
+    return {key: data.get(key) for key in ("model", "model_provider", "model_catalog_json",
+            "model_providers", "openai_base_url", "chatgpt_base_url", "profile")}
 
 
 def files():
@@ -162,6 +177,7 @@ def main():
         if (HOME / d).is_dir() or shutil.which(cmd)
     ]
     agy = HOME / ".gemini/config/plugins/swarm-mix"
+    route = codex_route() if "codex" in hosts else None
     if not args.check:
         BACKUP.mkdir(mode=0o700, parents=True, exist_ok=False)
         print("Backup:", BACKUP, flush=True)
@@ -170,9 +186,14 @@ def main():
             "swarm-tokens": SCRIPTS / "swarm_tokens.py",
             "swarm-dispatch": SCRIPTS / "swarm_dispatch.py",
             "swarm-models": MODELS / "serve.py",
-            "swarm-codex": MODELS / "mixed.py",
+            "swarm-codex": MODELS / "launcher.py",
         }.items():
             replace(ROOT / src, CLI / name, link=True)
+    if "codex" in hosts:
+        if not same(ROOT / MODELS / "launcher.py", CLI / "swarm-codex"):
+            raise RuntimeError("swarm-codex launcher is stale")
+        if route["model_provider"] == "swarm_mix":
+            print("Legacy gateway preserved. Optional migration: swarm-codex --migrate-native")
     if "agy" in hosts:
         if not args.check:
             replace(ROOT, agy, args.link, package=True)
@@ -220,6 +241,8 @@ def main():
                         raise RuntimeError("Codex local marketplace registration failed")
                 if not quiet([codex, "plugin", "add", PLUGIN, "--json"]):
                     raise RuntimeError("Codex local plugin update failed")
+                if codex_route() != route:
+                    raise RuntimeError("Codex routing changed during registration. Check concurrent edits.")
         cache = home / "plugins/cache/swarm-mix-local/swarm-mix" / VERSION
         if host == "claude":
             registry = json.loads((home / "plugins/installed_plugins.json").read_text())
@@ -251,6 +274,8 @@ def main():
         verify("desktop disk copy", dest)
         if not args.check:
             print("Restart the user gateway when idle to load the refreshed runtime")
+    if route is not None and codex_route() != route:
+        raise RuntimeError("Codex routing changed while installing")
     if not args.check:
         print("Host processes may need a plugin reload. No credentials or provider settings changed.")
 
@@ -258,6 +283,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+    except (ImportError, ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
         print("Installation incomplete:", exc, file=sys.stderr)
         sys.exit(2)

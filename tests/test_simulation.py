@@ -32,7 +32,7 @@ class ModelSimulation(unittest.TestCase):
     def test_codex_reuses_directory_and_selection_without_committing(self):
         slug = "gpt-6.2-sol"
         hidden = "gpt-6.3-astra"
-        (self.home / "native-router-models.json").write_text(json.dumps({
+        (self.home / "models_cache.json").write_text(json.dumps({
             "models": [{"slug": name, "supported_reasoning_levels": [{"effort": "medium"}]}
                        for name in (slug, hidden)]
         }), encoding="utf-8")
@@ -56,7 +56,9 @@ class ModelSimulation(unittest.TestCase):
 
     def test_tool_scope_does_not_grant_general_access(self):
         slug = "swarm/gemini-4-carbon"
-        (self.home / "native-router-models.json").write_text(json.dumps({"models":[
+        catalog = self.home / "mixed.json"
+        self.enterContext(patch.dict(os.environ, SWARM_MIX_SESSION_CATALOG=str(catalog)))
+        catalog.write_text(json.dumps({"models":[
             {"slug":slug,"supported_reasoning_levels":[{"effort":"medium"}]}]}))
         raw = [{"model":slug, "supportedReasoningEfforts":[{"reasoningEffort":"medium"}]}]
         with patch.object(simulation.models_data, "read_catalog", return_value=raw):

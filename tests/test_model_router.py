@@ -224,7 +224,7 @@ class TestModelRouterStandaloneAndAdaptive(unittest.TestCase):
             self.root / "fake_codex",
             "#!/bin/sh\nif [ \"$1\" = \"login\" ]; then echo 'Logged in using ChatGPT'; exit 0; fi\nexit 0\n",
         )
-        (self.codex_dir / "native-router-models.json").write_text(
+        (self.codex_dir / "models_cache.json").write_text(
             json.dumps(
                 {
                     "models": [

@@ -936,7 +936,7 @@ class TestSwarmTokensSuite(unittest.TestCase):
             codex_home = tmp / "codex_home"
             codex_home.mkdir()
             (codex_home / "config.toml").write_text('model = "gpt-6-astra"\n', encoding="utf-8")
-            (codex_home / "native-router-models.json").write_text(
+            (codex_home / "models_cache.json").write_text(
                 json.dumps({"models": [{"slug": "gpt-6-astra", "priority": 1}, {"slug": "gpt-6-luna", "priority": 3}]}),
                 encoding="utf-8",
             )

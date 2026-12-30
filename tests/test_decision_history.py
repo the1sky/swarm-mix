@@ -24,7 +24,7 @@ class DecisionHistory(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.ids = ["gpt-6.2-sol","gpt-6.1-sol","gpt-6.3-astra"]
-        (self.root/"native-router-models.json").write_text(json.dumps({"models":[
+        (self.root/"models_cache.json").write_text(json.dumps({"models":[
             {"slug":mid,"supported_reasoning_levels":[{"effort":"medium"}]} for mid in self.ids]}))
 
     def view(self, key, risk):

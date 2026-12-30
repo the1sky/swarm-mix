@@ -67,7 +67,21 @@ npx skills add https://github.com/the1sky/swarm-mix --skill swarm-mix -g
 
 ---
 
-## 2.6.0 三端统一派单
+## 2.7.0 原生 Codex 与独立模型通道
+
+`swarm-codex` 直接运行 Codex，沿用已有提供方。全新默认配置使用 OpenAI，无需 OpenCodex。安装前后会比对提供方和模型目录。升级不会自动修改已有的全局混合配置。
+
+| 入口 | 行为 |
+|---|---|
+| `swarm-codex --doctor` | 检查配置、CLI 登录状态和本机端口，无模型调用 |
+| `swarm-codex --diagnose < error.txt` | 只输出错误类别。单独的 429 无法证明额度耗尽 |
+| `swarm-codex --mac-studio` | 使用已有的 `mac-studio-deepseek` 配置，依赖 `mac_studio_omlx` 和本机隧道 |
+| `swarm-codex --mixed` | 单次兼容会话，需要 OpenCodex、Antigravity 和 native-router-models.json |
+| `swarm-codex --migrate-native` | 仅迁移旧版托管的全局配置，保留私有备份与 `codex -p swarm-compat` |
+
+Models 面板的「模型与通道」展示新会话默认配置和本机依赖，「会话执行」按记录展示实际提供方。安装、迁移与通道检查使用 Python 3.11+。恢复旧默认时先核对备份后的配置变动，避免覆盖后续编辑。桌面全局切换还需要明确传入 `activate --allow-global-switch`。
+
+## 三端统一派单
 
 运行 `swarm-models --host codex`、`swarm-models --host agy` 或 `swarm-models --host claude` 打开同一套本机 Models 面板。复制命令输出的私有地址到本机浏览器，空闲 15 分钟后服务退出。
 

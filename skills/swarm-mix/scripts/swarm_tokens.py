@@ -910,6 +910,8 @@ def _parse_codex_rollout(path: Path) -> Optional[Dict[str, Any]]:
     model_id = ""
     effort = ""
     run_state = "started"
+    provider = ""
+    failure = ""
     turns = 0
     last_totals: Dict[str, Any] = {}
 
@@ -927,6 +929,7 @@ def _parse_codex_rollout(path: Path) -> Optional[Dict[str, Any]]:
                 if not isinstance(p, dict):
                     continue
                 if t == "session_meta":
+                    provider = str(p.get("model_provider") or "")
                     sid = str(p.get("id") or p.get("session_id") or "")
                     cwd = str(p.get("cwd") or "")
                     parent_id = str(p.get("parent_thread_id") or "")
@@ -942,6 +945,7 @@ def _parse_codex_rollout(path: Path) -> Optional[Dict[str, Any]]:
                                 role = str(ts.get("agent_role") or "subagent")
                 elif t == "turn_context":
                     turns += 1
+                    provider = str(p.get("model_provider") or provider)
                     m = p.get("model")
                     eff = p.get("effort") or p.get("reasoning_effort")
                     if m:
@@ -957,6 +961,11 @@ def _parse_codex_rollout(path: Path) -> Optional[Dict[str, Any]]:
                     }[p["type"]]
                     if p.get("type") == "task_complete" and p.get("error"):
                         run_state = "error"
+                    if run_state == "error":
+                        from route_health import classify_error
+                        failure = classify_error(p)
+                    else:
+                        failure = ""
                 elif t == "event_msg" and p.get("type") == "token_count":
                     info = p.get("info")
                     if isinstance(info, dict) and isinstance(info.get("total_token_usage"), dict):
@@ -982,6 +991,8 @@ def _parse_codex_rollout(path: Path) -> Optional[Dict[str, Any]]:
         "model_id": model_id,
         "effort": effort,
         "run_state": run_state,
+        "provider": provider,
+        "failure": failure,
         "turns": turns,
         "uncached_in": uncached_in,
         "cached_in": cached_in,

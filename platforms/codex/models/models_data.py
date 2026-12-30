@@ -20,6 +20,7 @@ sys.path.insert(0, str(SCRIPTS))
 from model_router import compute_routing_plan, add_pressure_flags, pressures, reserve_trial, agent_name
 from swarm_tokens import _parse_codex_rollout
 import journal
+import route_health
 
 
 DESKTOP_CLI = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
@@ -153,6 +154,8 @@ def read_runs(session_root, thread_id=None):
             "tier": "L1" if leader else ROLE_TIERS.get(role),
             "role": role,
             "model": record["model_id"],
+            "channel": route_health.route_name(record.get("provider"), record["model_id"]),
+            "failure": record.get("failure", ""),
             "effort": record["effort"],
             "state": record["run_state"],
             "updated_at": datetime.fromtimestamp(record["mtime"], timezone.utc).isoformat(),
@@ -237,6 +240,11 @@ def get_snapshot(session_root, thread_id=None, host="codex"):
         return view
     view = get_model_view(session_root.parent)
     view["host"]="codex"
+    view["routing"] = route_health.report(session_root.parent)
+    for row in view["catalog"]:
+        row["channel"] = (route_health.route_name("swarm_mix", row["id"])
+                          if os.environ.get("SWARM_MIX_SESSION_CATALOG") or row["id"].startswith("swarm/")
+                          else view["routing"]["default"])
     view["history"] = journal.history()
     try:
         view["execution"] = read_runs(session_root, thread_id)

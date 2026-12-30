@@ -40,7 +40,7 @@ DIMS = (
 
 EFFORT_SUFFIX_RE = re.compile(r"-(low|medium|high|xhigh|max|ultra)$", re.IGNORECASE)
 PAREN_EFFORT_RE = re.compile(r"\s*\((low|medium|high|xhigh|max|ultra)\)\s*$", re.IGNORECASE)
-TOML_STR_RE = re.compile(r'^\s*([a-zA-Z0-9_]+)\s*=\s*"([^"]+)"')
+TOML_STR_RE = re.compile(r"""^\s*([a-zA-Z0-9_]+)\s*=\s*["']([^"']+)["']""")
 TOML_INT_RE = re.compile(r"^\s*([a-zA-Z0-9_]+)\s*=\s*(\d+)")
 
 def _state_dir() -> Path:
@@ -422,7 +422,8 @@ def discover_codex_pool(is_native: bool) -> Dict[str, Any]:
     cfg_path = chome / "config.toml"
     default_model = "gpt-6-astra"
     cfg_ctx: Optional[int] = None
-    catalog_path = chome / "native-router-models.json"
+    catalog_path = None
+    provider = "openai"
 
     if cfg_path.is_file():
         try:
@@ -434,8 +435,10 @@ def discover_codex_pool(is_native: bool) -> Dict[str, Any]:
                     k, v = sm.group(1), sm.group(2).strip()
                     if k == "model":
                         default_model = v
+                    elif k == "model_provider":
+                        provider = v
                     elif k == "model_catalog_json":
-                        catalog_path = Path(v)
+                        catalog_path = Path(v).expanduser()
                 im = TOML_INT_RE.match(line)
                 if im and im.group(1) == "model_context_window":
                     cfg_ctx = int(im.group(2))
@@ -445,16 +448,18 @@ def discover_codex_pool(is_native: bool) -> Dict[str, Any]:
     entries: List[Dict[str, Any]] = []
     seen_slugs = set()
 
-    # Merge fresh server-synced `models_cache.json` first, then `model_catalog_json` fallback
-    catalog_candidates: List[Path] = []
+    # Explicit catalogs are authoritative. Never merge retired gateway models
+    # into the official model pool after switching providers.
     server_cache = chome / "models_cache.json"
-    if server_cache.is_file() and (is_native or not catalog_path.is_file()):
-        catalog_candidates.append(server_cache)
-    if catalog_path.is_file() and catalog_path.resolve() != server_cache.resolve():
-        catalog_candidates.append(catalog_path)
-
     if is_native and os.environ.get("SWARM_MIX_SESSION_CATALOG"):
-        catalog_candidates = [Path(os.environ["SWARM_MIX_SESSION_CATALOG"])]
+        catalog_path = Path(os.environ["SWARM_MIX_SESSION_CATALOG"])
+    official = provider == "openai" and not catalog_path
+    if official and default_model.startswith(("swarm/", "mac-studio/")):
+        return {"available": False, "source": "provider_model_mismatch", "models": []}
+    if not catalog_path:
+        catalog_path = (chome / "native-router-models.json" if provider == "swarm_mix"
+                        else server_cache)
+    catalog_candidates = [catalog_path]
     for cfile in catalog_candidates:
         try:
             cat = json.loads(cfile.read_text(encoding="utf-8", errors="replace"))
@@ -466,6 +471,8 @@ def discover_codex_pool(is_native: bool) -> Dict[str, Any]:
                     if item.get("visibility") == "hide":
                         continue
                     slug = str(item.get("slug") or item.get("id") or "").strip()
+                    if official and slug.startswith(("swarm/", "mac-studio/")):
+                        continue
                     if not slug or slug in seen_slugs or (not is_native and slug.startswith("swarm/")):
                         continue
                     seen_slugs.add(slug)

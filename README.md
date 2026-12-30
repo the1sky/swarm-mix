@@ -72,7 +72,21 @@ npx skills add https://github.com/the1sky/swarm-mix --skill swarm-mix -g
 
 ---
 
-## Unified dispatch in 2.6.0
+## 2.7.0 · Native Codex and independent channels
+
+`swarm-codex` launches the host CLI with its own provider and catalog. A fresh Codex uses OpenAI without OpenCodex. Installation checks provider settings before and after registration and leaves existing routes in place. The installer, migration and diagnostics require Python 3.11+.
+
+| Command | Behavior |
+|---|---|
+| `swarm-codex --doctor` | Check CLI login and local dependencies without running a model |
+| `swarm-codex --diagnose < error.txt` | Print only a failure category. HTTP 429 alone cannot establish quota exhaustion |
+| `swarm-codex --mac-studio` | Use a preconfigured `mac-studio-deepseek` profile with a local `mac_studio_omlx` tunnel |
+| `swarm-codex --mixed` | Start one compatibility session using OpenCodex, Antigravity and native-router-models.json |
+| `swarm-codex --migrate-native` | Back up the legacy managed global switch, restore OpenAI and keep `codex -p swarm-compat` |
+
+Models shows default dependencies and the recorded provider for each run separately. Existing sessions may retain their original routes. Compare later changes before restoring a backup. Legacy desktop activation requires `activate --allow-global-switch`.
+
+## Unified dispatch
 
 Run `swarm-models --host codex`, `swarm-models --host agy`, or `swarm-models --host claude` and open the private loopback URL. The same Models panel shows observed executions first, followed by the original decision and any verified feedback. Simulation uses native routing without starting an agent or consuming exploration slots. Directory and login probes may be cached for 15 seconds. The 7/30-day view compares saved scores by host, task, model, effort and channel. A change in task constraints can move the score even when model performance is unchanged.
 
